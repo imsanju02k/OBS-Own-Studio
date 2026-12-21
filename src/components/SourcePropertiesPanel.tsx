@@ -1,31 +1,65 @@
-import { RotateCcw, ExternalLink } from 'lucide-react';
-import type { StudioSource } from '../types/studio';
+import { ExternalLink, MonitorPlay, RotateCcw, Unlink, Video } from 'lucide-react';
+import type { SourceMaskShape, StudioSource } from '../types/studio';
 
 interface SourcePropertiesPanelProps {
   source: StudioSource | null;
+  aspectRatio?: '16:9' | '9:16';
   onUpdate: (id: string, patch: Partial<StudioSource>) => void;
   videoDevices: MediaDeviceInfo[];
   onSwitchWebcamDevice: (sourceId: string, deviceId: string) => void;
   onRecaptureScreen: (sourceId: string) => void;
+  onBindOverlayTab: (sourceId: string) => void;
+  onBindOverlayWebcam: (sourceId: string) => void;
+  onUnbindOverlayStream: (sourceId: string) => void;
 }
+
+const MASK_OPTIONS: Array<{ value: SourceMaskShape; label: string }> = [
+  { value: 'none', label: 'Rect' },
+  { value: 'rounded', label: 'Rounded' },
+  { value: 'circle', label: 'Circle' },
+  { value: 'oval', label: 'Oval' },
+  { value: 'squircle', label: 'Squircle' },
+  { value: 'hexagon', label: 'Hex' },
+  { value: 'diamond', label: 'Diamond' },
+  { value: 'arch', label: 'Arch' },
+];
 
 export function SourcePropertiesPanel({
   source,
+  aspectRatio = '16:9',
   onUpdate,
   videoDevices,
   onSwitchWebcamDevice,
   onRecaptureScreen,
+  onBindOverlayTab,
+  onBindOverlayWebcam,
+  onUnbindOverlayStream,
 }: SourcePropertiesPanelProps) {
   if (!source) {
     return (
       <div className="h-full flex flex-col items-center justify-center p-4 text-center">
         <p className="text-xs font-medium text-[#9CA3AF]">No source selected</p>
         <p className="text-[11px] text-[#6B7280] mt-1 max-w-[200px]">
-          Click any layer in Sources or on the canvas to adjust layout, opacity, and effects.
+          Click any layer in Sources or on the canvas to apply webcam masks, crop bars, and adjust effects.
         </p>
       </div>
     );
   }
+
+  const isBrowserOverlay =
+    source.type === 'overlay' && source.overlayWidget === 'browser-url';
+  const supportsMask =
+    isBrowserOverlay ||
+    source.type === 'webcam' ||
+    source.type === 'screen' ||
+    source.type === 'video' ||
+    source.type === 'image';
+
+  const currentMask: SourceMaskShape = source.maskShape || 'none';
+  const maskZoom = source.maskZoom ?? 1;
+  const maskPanX = source.maskPanX ?? 0;
+  const maskPanY = source.maskPanY ?? 0;
+  const borderWidth = source.borderWidth ?? 0;
 
   return (
     <div className="h-full overflow-y-auto studio-scroll p-3 space-y-3.5 text-xs">
@@ -66,10 +100,11 @@ export function SourcePropertiesPanel({
             onClick={() =>
               onUpdate(source.id, {
                 x: 0.71,
-                y: 0.63,
-                width: 0.25,
-                height: 0.28,
-                borderRadius: 14,
+                y: 0.56,
+                width: 0.24,
+                height: 0.36,
+                maskShape: source.maskShape || 'rounded',
+                borderRadius: 16,
                 shadow: true,
               })
             }
@@ -79,22 +114,246 @@ export function SourcePropertiesPanel({
           </button>
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
+              const canvasAR = aspectRatio === '9:16' ? 9 / 16 : 16 / 9;
+              const h = aspectRatio === '9:16' ? 0.24 : 0.38;
+              const w = Math.min(0.8, h / canvasAR);
               onUpdate(source.id, {
-                x: 0.04,
-                y: 0.63,
-                width: 0.25,
-                height: 0.28,
-                borderRadius: 14,
+                x: Math.max(0.02, 0.96 - w),
+                y: Math.max(0.04, 0.94 - h),
+                width: w,
+                height: h,
+                maskShape: 'circle',
+                maskZoom: Math.max(1.2, source.maskZoom ?? 1),
+                borderWidth: Math.max(3, borderWidth),
+                borderColor: source.borderColor || '#FFFFFF',
                 shadow: true,
-              })
-            }
+              });
+            }}
             className="py-1.5 text-[11px] font-medium bg-[#181B23] hover:bg-[#232732] border border-[#262B38] rounded text-[#D1D5DB] transition-colors whitespace-nowrap"
           >
-            PiP BL
+            Bubble
           </button>
         </div>
       </div>
+
+      {/* Browser URL Overlay: Live Recording Binding */}
+      {isBrowserOverlay && (
+        <div className="p-2.5 bg-[#151A24] border border-[#2B3750] rounded-md space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-[#BFDBFE]">
+              {source.overlayHasLiveStream
+                ? 'Live feed bound for recording'
+                : 'Capture overlay for recording'}
+            </span>
+          </div>
+          {!source.overlayHasLiveStream && (
+            <p className="text-[10.5px] leading-snug text-[#9CA3AF]">
+              Cross-origin URLs cannot be drawn to canvas automatically. Bind the viewer tab or a camera so it appears inside the mask in recordings.
+            </p>
+          )}
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => onBindOverlayTab(source.id)}
+              className="flex items-center justify-center gap-1 py-1.5 px-2 bg-[#2563EB] hover:bg-[#1D4ED8] rounded text-[11px] font-medium text-white transition-colors whitespace-nowrap"
+            >
+              <MonitorPlay className="w-3 h-3" />
+              Bind Tab
+            </button>
+            <button
+              type="button"
+              onClick={() => onBindOverlayWebcam(source.id)}
+              className="flex items-center justify-center gap-1 py-1.5 px-2 bg-[#222938] hover:bg-[#2C3548] border border-[#343E54] rounded text-[11px] font-medium text-[#E5E7EB] transition-colors whitespace-nowrap"
+            >
+              <Video className="w-3 h-3" />
+              Bind Cam
+            </button>
+          </div>
+          {source.overlayHasLiveStream && (
+            <button
+              type="button"
+              onClick={() => onUnbindOverlayStream(source.id)}
+              className="w-full flex items-center justify-center gap-1 py-1 text-[11px] text-[#FCA5A5] hover:bg-[#DC2626]/15 rounded transition-colors"
+            >
+              <Unlink className="w-3 h-3" />
+              Disconnect Bound Feed
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Webcam & Source Mask + Crop */}
+      {supportsMask && (
+        <div className="space-y-2.5 pt-2 border-t border-[#222631]">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-medium text-[#D1D5DB]">
+              Webcam Mask Shape
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdate(source.id, {
+                  maskZoom: 1,
+                  maskPanX: 0,
+                  maskPanY: 0,
+                  maskShape: 'none',
+                  borderWidth: 0,
+                })
+              }
+              className="text-[10.5px] text-[#8E96A6] hover:text-white"
+            >
+              Reset
+            </button>
+          </div>
+
+          <div className="grid grid-cols-4 gap-1">
+            {MASK_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => {
+                  if (opt.value === 'circle') {
+                    const canvasAR = aspectRatio === '9:16' ? 9 / 16 : 16 / 9;
+                    const cx = source.x + source.width / 2;
+                    const cy = source.y + source.height / 2;
+                    const targetH = Math.min(source.height, 0.45);
+                    const targetW = targetH / canvasAR;
+                    onUpdate(source.id, {
+                      maskShape: 'circle',
+                      fit: 'cover',
+                      width: targetW,
+                      height: targetH,
+                      x: Math.max(0, Math.min(1 - targetW, cx - targetW / 2)),
+                      y: Math.max(0, Math.min(1 - targetH, cy - targetH / 2)),
+                    });
+                    return;
+                  }
+                  onUpdate(source.id, {
+                    maskShape: opt.value,
+                    fit: opt.value === 'none' ? source.fit : 'cover',
+                  });
+                }}
+                className={`py-1.5 text-[10.5px] font-medium rounded border transition-colors whitespace-nowrap ${
+                  currentMask === opt.value
+                    ? 'bg-[#2563EB]/25 border-[#3B82F6] text-white'
+                    : 'bg-[#171B23] border-[#252A37] text-[#A4ACB9] hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Crop / Zoom to remove black sidebars */}
+          <div className="space-y-1.5 pt-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-[#8E96A6]">Crop Zoom</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdate(source.id, {
+                      maskZoom: maskZoom < 1.5 ? 1.8 : 1,
+                      maskPanX: 0,
+                      maskPanY: 0,
+                    })
+                  }
+                  className="text-[10.5px] text-[#93C5FD] hover:underline whitespace-nowrap"
+                >
+                  {maskZoom < 1.5 ? 'Crop Bars (1.8×)' : '1.0×'}
+                </button>
+                <span className="text-[11px] font-mono tabular-nums text-[#C9D0DC]">
+                  {maskZoom.toFixed(2)}×
+                </span>
+              </div>
+            </div>
+            <input
+              type="range"
+              min={1}
+              max={3}
+              step={0.02}
+              value={maskZoom}
+              onChange={(e) =>
+                onUpdate(source.id, { maskZoom: Number(e.target.value) })
+              }
+              className="studio-slider w-full"
+            />
+
+            <div className="grid grid-cols-2 gap-2 pt-0.5">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-[10.5px] text-[#8E96A6]">Pan X</span>
+                  <span className="text-[10.5px] font-mono tabular-nums text-[#C9D0DC]">
+                    {maskPanX}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-50}
+                  max={50}
+                  step={1}
+                  value={maskPanX}
+                  onChange={(e) =>
+                    onUpdate(source.id, { maskPanX: Number(e.target.value) })
+                  }
+                  className="studio-slider w-full"
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-[10.5px] text-[#8E96A6]">Pan Y</span>
+                  <span className="text-[10.5px] font-mono tabular-nums text-[#C9D0DC]">
+                    {maskPanY}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-50}
+                  max={50}
+                  step={1}
+                  value={maskPanY}
+                  onChange={(e) =>
+                    onUpdate(source.id, { maskPanY: Number(e.target.value) })
+                  }
+                  className="studio-slider w-full"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-[1fr_auto] gap-2 items-end pt-1">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-[11px] text-[#8E96A6]">Mask Border</span>
+                  <span className="text-[11px] font-mono tabular-nums text-[#C9D0DC]">
+                    {borderWidth}px
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={14}
+                  step={1}
+                  value={borderWidth}
+                  onChange={(e) =>
+                    onUpdate(source.id, { borderWidth: Number(e.target.value) })
+                  }
+                  className="studio-slider w-full"
+                />
+              </div>
+              <input
+                type="color"
+                aria-label="Mask border color"
+                value={source.borderColor || '#FFFFFF'}
+                onChange={(e) =>
+                  onUpdate(source.id, { borderColor: e.target.value })
+                }
+                className="w-8 h-7 bg-[#171A21] border border-[#282D3B] rounded p-0.5 cursor-pointer"
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Hardware Source Specific Controls */}
       {source.type === 'webcam' && (
@@ -230,14 +489,14 @@ export function SourcePropertiesPanel({
       {/* Text / Overlay Content */}
       {(source.type === 'text' || source.type === 'overlay') && (
         <div className="space-y-2.5 pt-2 border-t border-[#222631]">
-          {source.overlayWidget === 'browser-url' ? (
+          {isBrowserOverlay ? (
             <div>
               <label className="block text-[11px] text-[#8E96A6] mb-1">
-                Overlay URL (Alerts / Chat / Widgets)
+                Overlay URL (iPhone Cam / Alerts / Chat)
               </label>
               <input
                 type="url"
-                placeholder="https://streamlabs.com/alert-box/..."
+                placeholder="https://imsanju02k.github.io/iphone-webcam/viewer.html?..."
                 value={source.overlayUrl || ''}
                 onChange={(e) => onUpdate(source.id, { overlayUrl: e.target.value })}
                 className="w-full h-8 px-2.5 bg-[#171A21] border border-[#282D3B] rounded text-[#F1F2F4] font-mono text-[11px] focus:outline-none focus:border-[#3B82F6]"

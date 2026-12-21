@@ -4,6 +4,7 @@ import type {
   StreamDestination,
   StudioScene,
   TransitionConfig,
+  VoiceEnhancementSettings,
 } from '../types/studio';
 
 const STORAGE_KEY = 'airstage_studio_state_v1';
@@ -12,6 +13,7 @@ export interface PersistedStudioState {
   scenes: StudioScene[];
   transition: TransitionConfig;
   audioChannels: Record<'mic' | 'system' | 'media' | 'master', AudioChannelSettings>;
+  voiceFx?: VoiceEnhancementSettings;
   destinations: StreamDestination[];
   outputSettings: OutputSettings;
 }
@@ -43,6 +45,7 @@ export function saveStudioState(state: PersistedStudioState): void {
       scenes: sanitizedScenes,
       transition: state.transition,
       audioChannels: state.audioChannels,
+      voiceFx: state.voiceFx,
       destinations: sanitizedDestinations,
       outputSettings: state.outputSettings,
     };

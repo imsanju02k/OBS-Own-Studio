@@ -1,0 +1,45 @@
+{
+  "appId": "com.airstage.studio",
+  "productName": "AirStage Studio",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "public/pwa-512x512.png"
+  ],
+  "extraMetadata": {
+    "main": "electron/main.cjs"
+  },
+  "win": {
+    "icon": "public/pwa-512x512.png",
+    "target": [
+      { "target": "msi", "arch": ["x64"] },
+      { "target": "nsis", "arch": ["x64"] }
+    ]
+  },
+  "msi": {
+    "oneClick": false,
+    "perMachine": false,
+    "shortcutName": "AirStage Studio"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true
+  },
+  "mac": {
+    "icon": "public/pwa-512x512.png",
+    "category": "public.app-category.video",
+    "hardenedRuntime": false,
+    "extendInfo": {
+      "NSCameraUsageDescription": "AirStage Studio uses your camera for live streaming and recording.",
+      "NSMicrophoneUsageDescription": "AirStage Studio uses your microphone for podcast voice enhancement and recording."
+    },
+    "target": [
+      { "target": "dmg", "arch": ["universal", "arm64", "x64"] },
+      { "target": "zip", "arch": ["arm64", "x64"] }
+    ]
+  }
+}

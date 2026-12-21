@@ -47,12 +47,16 @@ import {
   type StudioScene,
   type StudioSource,
   type TransitionConfig,
+  type VoiceEnhancementSettings,
+  type VoicePresetId,
 } from './types/studio';
 import {
   DEFAULT_AUDIO_CHANNELS,
   DEFAULT_DESTINATIONS,
   DEFAULT_OUTPUT_SETTINGS,
   DEFAULT_TRANSITION,
+  DEFAULT_VOICE_FX,
+  VOICE_PRESETS,
   createInitialScenes,
 } from './lib/defaultScenes';
 import {
@@ -62,6 +66,7 @@ import {
 } from './lib/persistence';
 import {
   createMediaRegistry,
+  getMaskClipStyle,
   renderSceneToCanvas,
   renderTransitionFrame,
 } from './lib/canvasCompositor';
@@ -81,6 +86,8 @@ import { TransitionPanel } from './components/TransitionPanel';
 import { AddSourceModal, type AddSourceChoice } from './components/AddSourceModal';
 import { StreamOutputModal } from './components/StreamOutputModal';
 import { VirtualCameraModal } from './components/VirtualCameraModal';
+import { VoiceStudioModal } from './components/VoiceStudioModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
 
 type DragMode = 'move' | 'resize';
 
@@ -127,11 +134,19 @@ export default function App() {
   // Load persisted studio state once
   const initialState = useMemo(() => loadStudioState(), []);
 
-  const [scenes, setScenes] = useState<StudioScene[]>(() =>
-    initialState?.scenes && initialState.scenes.length > 0
-      ? initialState.scenes
-      : createInitialScenes()
-  );
+  const [scenes, setScenes] = useState<StudioScene[]>(() => {
+    const loaded =
+      initialState?.scenes && initialState.scenes.length > 0
+        ? initialState.scenes
+        : createInitialScenes();
+    return loaded.map((scene) => ({
+      ...scene,
+      sources: scene.sources.map((src) => ({
+        ...src,
+        overlayHasLiveStream: false,
+      })),
+    }));
+  });
   const [programSceneId, setProgramSceneId] = useState<string>(
     () =>
       (initialState?.scenes && initialState.scenes[0]?.id) || 'scene-main'
@@ -153,6 +168,11 @@ export default function App() {
   const [audioChannels, setAudioChannels] = useState<
     Record<'mic' | 'system' | 'media' | 'master', AudioChannelSettings>
   >(() => initialState?.audioChannels ?? DEFAULT_AUDIO_CHANNELS);
+  const [voiceFx, setVoiceFx] = useState<VoiceEnhancementSettings>(() =>
+    initialState?.voiceFx
+      ? { ...DEFAULT_VOICE_FX, ...initialState.voiceFx }
+      : DEFAULT_VOICE_FX
+  );
   const [destinations, setDestinations] = useState<StreamDestination[]>(
     () => initialState?.destinations ?? DEFAULT_DESTINATIONS
   );
@@ -175,6 +195,7 @@ export default function App() {
     'destinations' | 'video' | 'recordings'
   >('destinations');
   const [showVirtualCam, setShowVirtualCam] = useState(false);
+  const [showVoiceStudio, setShowVoiceStudio] = useState(false);
   const [cleanOutputMode, setCleanOutputMode] = useState(false);
   const [pipActive, setPipActive] = useState(false);
 
@@ -184,6 +205,8 @@ export default function App() {
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [recordBytes, setRecordBytes] = useState(0);
   const [recordings, setRecordings] = useState<RecordingEntry[]>([]);
+  const [recordPromptOpen, setRecordPromptOpen] = useState(false);
+  const [unboundOverlayId, setUnboundOverlayId] = useState<string | null>(null);
 
   // Live streaming state
   const [isLive, setIsLive] = useState(false);
@@ -206,12 +229,17 @@ export default function App() {
   // Refs for high-performance zero-lag rendering loop
   const programCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stageWrapperRef = useRef<HTMLDivElement | null>(null);
+  const stageCaptureStreamRef = useRef<MediaStream | null>(null);
+  const stageRecordRafRef = useRef<number>(0);
+  const stageRecordVideoRef = useRef<HTMLVideoElement | null>(null);
+  const videoSinkRef = useRef<HTMLDivElement | null>(null);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const mediaRegistryRef = useRef(createMediaRegistry());
   const activeStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const audioEngineRef = useRef<StudioAudioEngine | null>(null);
   if (!audioEngineRef.current) {
-    audioEngineRef.current = new StudioAudioEngine(DEFAULT_AUDIO_CHANNELS);
+    audioEngineRef.current = new StudioAudioEngine(DEFAULT_AUDIO_CHANNELS, voiceFx);
   }
   const transitionRef = useRef<ActiveTransition | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -253,10 +281,11 @@ export default function App() {
       scenes,
       transition,
       audioChannels,
+      voiceFx,
       destinations,
       outputSettings,
     });
-  }, [scenes, transition, audioChannels, destinations, outputSettings]);
+  }, [scenes, transition, audioChannels, voiceFx, destinations, outputSettings]);
 
   // Apply audio changes to engine
   useEffect(() => {
@@ -266,6 +295,29 @@ export default function App() {
       (id) => engine.applySettings(audioChannels[id])
     );
   }, [audioChannels]);
+
+  // Apply live podcast voice enhancement settings to engine
+  useEffect(() => {
+    audioEngineRef.current?.applyVoiceFx(voiceFx);
+  }, [voiceFx]);
+
+  const handleSelectVoicePreset = useCallback(
+    (presetId: Exclude<VoicePresetId, 'custom'>) => {
+      const def = VOICE_PRESETS.find((p) => p.id === presetId);
+      if (!def) return;
+      setVoiceFx({
+        enabled: true,
+        preset: presetId,
+        ...def.settings,
+      });
+    },
+    []
+  );
+
+  const voiceFxPresetLabel = useMemo(() => {
+    if (voiceFx.preset === 'custom') return 'Custom Voice';
+    return VOICE_PRESETS.find((p) => p.id === voiceFx.preset)?.name ?? 'Podcast Pro';
+  }, [voiceFx.preset]);
 
   // Device enumeration
   const refreshDevices = useCallback(async () => {
@@ -335,7 +387,7 @@ export default function App() {
         progCanvas.height = targetDims.height;
       }
 
-      const pCtx = progCanvas.getContext('2d', { desynchronized: true });
+      const pCtx = progCanvas.getContext('2d', { alpha: false });
       if (!pCtx) return;
 
       const nowMs = Date.now();
@@ -360,8 +412,7 @@ export default function App() {
             targetDims.width,
             targetDims.height,
             mediaRegistryRef.current,
-            nowMs,
-            null
+            nowMs
           );
         }
 
@@ -379,18 +430,13 @@ export default function App() {
           transitionRef.current = null;
         }
       } else {
-        const drawSelectionId =
-          !studioModeRef.current && !cleanOutputModeRef.current
-            ? selectedSourceIdRef.current
-            : null;
         renderSceneToCanvas(
           pCtx,
           progScene,
           targetDims.width,
           targetDims.height,
           mediaRegistryRef.current,
-          nowMs,
-          drawSelectionId
+          nowMs
         );
       }
 
@@ -404,7 +450,7 @@ export default function App() {
           prevCanvas.width = targetDims.width;
           prevCanvas.height = targetDims.height;
         }
-        const prevCtx = prevCanvas.getContext('2d', { desynchronized: true });
+        const prevCtx = prevCanvas.getContext('2d', { alpha: false });
         if (prevCtx) {
           const prevScene = scenesRef.current.find(
             (s) => s.id === previewSceneIdRef.current
@@ -415,8 +461,7 @@ export default function App() {
             targetDims.width,
             targetDims.height,
             mediaRegistryRef.current,
-            nowMs,
-            selectedSourceIdRef.current
+            nowMs
           );
         }
       }
@@ -484,8 +529,7 @@ export default function App() {
             fromSnap.width,
             fromSnap.height,
             mediaRegistryRef.current,
-            Date.now(),
-            null
+            Date.now()
           );
         }
         const toSnap = document.createElement('canvas');
@@ -688,7 +732,10 @@ export default function App() {
       video.srcObject = stream;
       video.muted = true;
       video.playsInline = true;
-      await video.play();
+      video.autoplay = true;
+      video.className = 'w-px h-px';
+      videoSinkRef.current?.appendChild(video);
+      await video.play().catch(() => undefined);
       mediaRegistryRef.current.videos.set(id, video);
 
       // Route system audio track to Web Audio mixer
@@ -698,6 +745,7 @@ export default function App() {
       videoTrack?.addEventListener('ended', () => {
         activeStreamsRef.current.delete(id);
         audioEngineRef.current?.detachSystemStream(id);
+        video.remove();
         mediaRegistryRef.current.videos.delete(id);
       });
 
@@ -756,7 +804,10 @@ export default function App() {
       video.srcObject = stream;
       video.muted = true;
       video.playsInline = true;
-      await video.play();
+      video.autoplay = true;
+      video.className = 'w-px h-px';
+      videoSinkRef.current?.appendChild(video);
+      await video.play().catch(() => undefined);
       mediaRegistryRef.current.videos.set(id, video);
 
       if (!sourceId) {
@@ -944,21 +995,28 @@ export default function App() {
           type: 'overlay',
           overlayWidget: 'browser-url',
           x: 0.68,
-          y: 0.06,
-          width: 0.28,
-          height: 0.42,
+          y: 0.14,
+          width: 0.27,
+          height: 0.64,
           visible: true,
           locked: false,
           opacity: 1,
-          borderRadius: 8,
+          borderRadius: 16,
+          maskShape: 'rounded',
+          maskZoom: 1,
+          maskPanX: 0,
+          maskPanY: 0,
+          borderWidth: 3,
+          borderColor: '#FFFFFF',
           mirror: false,
-          shadow: false,
+          shadow: true,
           fit: 'cover',
           overlayUrl: '',
+          overlayHasLiveStream: false,
           accentColor: '#3B82F6',
           textColor: '#F8FAFC',
         });
-        showNotice('Paste your overlay URL inside Source Properties.', 'info');
+        showNotice('Paste your URL & choose a mask shape in Source Properties.', 'info');
       }
     }
   };
@@ -1169,11 +1227,111 @@ export default function App() {
     return combined;
   };
 
-  // Recording controls
-  const startRecording = () => {
-    const stream = buildOutputMediaStream();
-    if (!stream) return;
+  // Mount live capture <video> elements inside an off-screen DOM container so
+  // Chromium always decodes frames at full FPS (detached elements can stall).
+  const mountDecodedVideo = useCallback(
+    async (sourceId: string, stream: MediaStream) => {
+      const oldVideo = mediaRegistryRef.current.videos.get(sourceId);
+      if (oldVideo) {
+        oldVideo.pause();
+        oldVideo.srcObject = null;
+        oldVideo.remove();
+      }
+      const video = document.createElement('video');
+      video.srcObject = stream;
+      video.muted = true;
+      video.playsInline = true;
+      video.autoplay = true;
+      video.className = 'w-px h-px';
+      videoSinkRef.current?.appendChild(video);
+      await video.play().catch(() => undefined);
+      mediaRegistryRef.current.videos.set(sourceId, video);
+      return video;
+    },
+    []
+  );
 
+  // Bind a live Tab / Window capture stream directly into a Browser URL Overlay mask
+  const bindOverlayTab = async (sourceId: string) => {
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      showNotice('Tab capture is not supported in this browser.', 'warn');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          frameRate: { ideal: outputSettings.fps, max: 60 },
+        },
+        audio: false,
+      });
+      const old = activeStreamsRef.current.get(sourceId);
+      if (old) old.getTracks().forEach((t) => t.stop());
+      activeStreamsRef.current.set(sourceId, stream);
+
+      await mountDecodedVideo(sourceId, stream);
+
+      stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+        activeStreamsRef.current.delete(sourceId);
+        const v = mediaRegistryRef.current.videos.get(sourceId);
+        v?.remove();
+        mediaRegistryRef.current.videos.delete(sourceId);
+        updateSource(sourceId, { overlayHasLiveStream: false });
+      });
+
+      updateSource(sourceId, { overlayHasLiveStream: true });
+      showNotice(
+        'Live tab bound into mask! Click Record — your webcam will now appear in the video.',
+        'ok'
+      );
+    } catch {
+      showNotice(
+        'Tab capture cancelled or blocked. Open AirStage in its own browser tab if prompted.',
+        'warn'
+      );
+    }
+  };
+
+  // Bind a direct Camera / Phone Webcam stream into a Browser URL Overlay mask
+  const bindOverlayWebcam = async (sourceId: string) => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      showNotice('Camera access is not supported in this browser.', 'warn');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+          frameRate: { ideal: outputSettings.fps, max: 60 },
+        },
+        audio: false,
+      });
+      const old = activeStreamsRef.current.get(sourceId);
+      if (old) old.getTracks().forEach((t) => t.stop());
+      activeStreamsRef.current.set(sourceId, stream);
+
+      await mountDecodedVideo(sourceId, stream);
+
+      updateSource(sourceId, { overlayHasLiveStream: true });
+      showNotice('Camera bound to overlay mask — ready to record!', 'ok');
+    } catch {
+      showNotice('Camera permission denied or unavailable.', 'warn');
+    }
+  };
+
+  const unbindOverlayStream = (sourceId: string) => {
+    const old = activeStreamsRef.current.get(sourceId);
+    if (old) old.getTracks().forEach((t) => t.stop());
+    activeStreamsRef.current.delete(sourceId);
+    const v = mediaRegistryRef.current.videos.get(sourceId);
+    v?.remove();
+    mediaRegistryRef.current.videos.delete(sourceId);
+    updateSource(sourceId, { overlayHasLiveStream: false });
+    showNotice('Disconnected bound live feed from overlay.', 'info');
+  };
+
+  // Recording controls
+  const beginMediaRecorder = (stream: MediaStream, labelSuffix = '') => {
     const mimeType = pickRecordingMimeType(outputSettings.preferredCodec);
     const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
     recordedChunksRef.current = [];
@@ -1200,6 +1358,22 @@ export default function App() {
     };
 
     recorder.onstop = () => {
+      // Stop any temporary full-stage capture draw loop & tracks cleanly
+      if (stageRecordRafRef.current) {
+        cancelAnimationFrame(stageRecordRafRef.current);
+        stageRecordRafRef.current = 0;
+      }
+      if (stageRecordVideoRef.current) {
+        stageRecordVideoRef.current.pause();
+        stageRecordVideoRef.current.srcObject = null;
+        stageRecordVideoRef.current.remove();
+        stageRecordVideoRef.current = null;
+      }
+      if (stageCaptureStreamRef.current) {
+        stageCaptureStreamRef.current.getTracks().forEach((t) => t.stop());
+        stageCaptureStreamRef.current = null;
+      }
+
       const durationSec = Math.max(
         1,
         (Date.now() - recordStartRef.current - recordPausedAccumRef.current) / 1000
@@ -1219,7 +1393,6 @@ export default function App() {
       };
       setRecordings((prev) => [entry, ...prev]);
 
-      // Trigger automatic save
       const a = document.createElement('a');
       a.href = url;
       a.download = filename;
@@ -1227,6 +1400,8 @@ export default function App() {
 
       setIsRecording(false);
       setIsPaused(false);
+      setStreamModalTab('recordings');
+      setStreamModalOpen(true);
       showNotice(`Saved ${filename} (${formatBytes(blob.size)})`, 'ok');
     };
 
@@ -1235,7 +1410,191 @@ export default function App() {
     recorder.start(1000);
     setIsRecording(true);
     setIsPaused(false);
-    showNotice(`Recording started (${dims.label} @ ${outputSettings.fps} FPS).`, 'ok');
+    setSelectedSourceId(null);
+    showNotice(
+      `Recording started (${dims.label} @ ${outputSettings.fps} FPS${labelSuffix}).`,
+      'ok'
+    );
+  };
+
+  const startCanvasRecording = () => {
+    const stream = buildOutputMediaStream();
+    if (!stream) return;
+    beginMediaRecorder(stream);
+  };
+
+  // Records the rendered Stage DOM directly (capturing cross-origin iframe overlays + masks!)
+  const startStageCaptureRecording = async () => {
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      showNotice(
+        'Tab/screen capture is unavailable here. Open AirStage Studio in a standalone tab or use Bind Camera.',
+        'warn'
+      );
+      return;
+    }
+    setSelectedSourceId(null);
+    let displayStream: MediaStream;
+    try {
+      const preferred: DisplayMediaStreamOptions & {
+        preferCurrentTab?: boolean;
+        selfBrowserSurface?: 'include' | 'exclude';
+      } = {
+        video: {
+          frameRate: { ideal: outputSettings.fps, max: 60 },
+        },
+        audio: true,
+        preferCurrentTab: true,
+        selfBrowserSurface: 'include',
+      };
+      displayStream = await navigator.mediaDevices.getDisplayMedia(preferred);
+    } catch (err) {
+      // Retry with standard displayMedia constraints if browser/iframe rejects preferCurrentTab
+      if (err instanceof TypeError) {
+        try {
+          displayStream = await navigator.mediaDevices.getDisplayMedia({
+            video: true,
+            audio: true,
+          });
+        } catch {
+          showNotice('Screen capture cancelled or denied.', 'warn');
+          return;
+        }
+      } else {
+        showNotice(
+          'Screen capture cancelled or blocked inside preview iframe. Open your live GitHub URL in its own tab to capture the overlay.',
+          'warn'
+        );
+        return;
+      }
+    }
+
+    // Apply Region Capture CropTarget when sharing current tab in Chrome/Edge
+    const videoTrack = displayStream.getVideoTracks()[0] as MediaStreamTrack & {
+      cropTo?: (target: unknown) => Promise<void>;
+    };
+    const cropTargetGlobal = (
+      window as unknown as {
+        CropTarget?: { fromElement: (el: Element) => Promise<unknown> };
+      }
+    ).CropTarget;
+    if (stageWrapperRef.current && cropTargetGlobal && typeof videoTrack?.cropTo === 'function') {
+      try {
+        const target = await cropTargetGlobal.fromElement(stageWrapperRef.current);
+        await videoTrack.cropTo(target);
+      } catch {
+        // User picked a different screen/window/tab — still record it cleanly
+      }
+    }
+
+    stageCaptureStreamRef.current = displayStream;
+
+    // Pipe display capture through an exact even-dimension RGB canvas (e.g. 1920×1080 or 1080×1920)
+    // to eliminate Windows GPU odd-dimension YUV green-screen frames in Media Player!
+    const captureVideo = document.createElement('video');
+    captureVideo.srcObject = displayStream;
+    captureVideo.muted = true;
+    captureVideo.playsInline = true;
+    captureVideo.autoplay = true;
+    captureVideo.className = 'w-px h-px';
+    videoSinkRef.current?.appendChild(captureVideo);
+    stageRecordVideoRef.current = captureVideo;
+
+    await captureVideo.play().catch(() => undefined);
+
+    // Wait for first real decoded video frame (up to 2s) so frame #0 is never blank/green
+    await new Promise<void>((resolve) => {
+      if (captureVideo.readyState >= 2 && captureVideo.videoWidth > 0) {
+        resolve();
+        return;
+      }
+      const timeout = window.setTimeout(resolve, 2000);
+      const check = () => {
+        if (captureVideo.readyState >= 2 && captureVideo.videoWidth > 0) {
+          clearTimeout(timeout);
+          resolve();
+        } else {
+          window.setTimeout(check, 40);
+        }
+      };
+      check();
+    });
+
+    const targetDims = getCanvasDimensions(
+      outputSettings.aspectRatio,
+      outputSettings.resolution
+    );
+    const recCanvas = document.createElement('canvas');
+    recCanvas.width = targetDims.width;
+    recCanvas.height = targetDims.height;
+    const recCtx = recCanvas.getContext('2d', { alpha: false });
+    if (!recCtx) {
+      showNotice('Could not initialize recording canvas.', 'warn');
+      return;
+    }
+
+    const paintFrame = () => {
+      recCtx.fillStyle = '#07080B';
+      recCtx.fillRect(0, 0, recCanvas.width, recCanvas.height);
+      const vw = captureVideo.videoWidth;
+      const vh = captureVideo.videoHeight;
+      if (vw > 0 && vh > 0) {
+        const srcAR = vw / vh;
+        const dstAR = recCanvas.width / recCanvas.height;
+        let dw = recCanvas.width;
+        let dh = recCanvas.height;
+        let dx = 0;
+        let dy = 0;
+        if (srcAR > dstAR) {
+          dh = recCanvas.width / srcAR;
+          dy = (recCanvas.height - dh) / 2;
+        } else {
+          dw = recCanvas.height * srcAR;
+          dx = (recCanvas.width - dw) / 2;
+        }
+        recCtx.drawImage(captureVideo, dx, dy, dw, dh);
+      }
+      stageRecordRafRef.current = requestAnimationFrame(paintFrame);
+    };
+    paintFrame();
+
+    const canvasStream = recCanvas.captureStream(outputSettings.fps);
+    const combined = new MediaStream(canvasStream.getVideoTracks());
+    const mixedAudio = audioEngineRef.current?.getOutputAudioTrack();
+    if (mixedAudio) {
+      combined.addTrack(mixedAudio);
+    } else {
+      displayStream.getAudioTracks().forEach((t) => combined.addTrack(t));
+    }
+
+    videoTrack?.addEventListener('ended', () => {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        recorderRef.current.stop();
+      }
+    });
+
+    beginMediaRecorder(combined, ' · Full Stage');
+  };
+
+  const handleRecordClick = () => {
+    if (isRecording) {
+      stopRecording();
+      return;
+    }
+    const unboundOverlay = programScene?.sources.find(
+      (s) =>
+        s.visible &&
+        s.type === 'overlay' &&
+        s.overlayWidget === 'browser-url' &&
+        s.overlayUrl &&
+        /^https?:\/\//.test(s.overlayUrl) &&
+        !(s.overlayHasLiveStream && mediaRegistryRef.current.videos.has(s.id))
+    );
+    if (unboundOverlay) {
+      setUnboundOverlayId(unboundOverlay.id);
+      setRecordPromptOpen(true);
+      return;
+    }
+    startCanvasRecording();
   };
 
   const stopRecording = () => {
@@ -1470,6 +1829,7 @@ export default function App() {
         scenes: StudioScene[];
         transition: TransitionConfig;
         outputSettings: OutputSettings;
+        voiceFx: VoiceEnhancementSettings;
       }>;
       if (Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
         setScenes(parsed.scenes);
@@ -1478,6 +1838,7 @@ export default function App() {
       }
       if (parsed.transition) setTransition(parsed.transition);
       if (parsed.outputSettings) setOutputSettings(parsed.outputSettings);
+      if (parsed.voiceFx) setVoiceFx({ ...DEFAULT_VOICE_FX, ...parsed.voiceFx });
       showNotice(`Imported scene pack "${file.name}".`, 'ok');
     } catch {
       showNotice('Invalid scene pack JSON file.', 'warn');
@@ -1492,7 +1853,7 @@ export default function App() {
     });
   };
 
-  // Live HTML iframe overlays positioned above editable stage
+  // Live HTML iframe overlays with exact matching webcam masks & crop zoom
   const renderBrowserOverlays = (scene: StudioScene | undefined) => {
     if (!scene) return null;
     const browserOverlays = scene.sources.filter(
@@ -1501,25 +1862,115 @@ export default function App() {
         s.type === 'overlay' &&
         s.overlayWidget === 'browser-url' &&
         s.overlayUrl &&
-        /^https?:\/\//.test(s.overlayUrl)
+        /^https?:\/\//.test(s.overlayUrl) &&
+        !(s.overlayHasLiveStream && mediaRegistryRef.current.videos.has(s.id))
     );
-    return browserOverlays.map((ov) => (
-      <iframe
-        key={ov.id}
-        src={ov.overlayUrl}
-        title={ov.name}
-        sandbox="allow-scripts allow-same-origin"
-        className="absolute pointer-events-none border-0 bg-transparent"
+    return browserOverlays.map((ov) => {
+      const clipStyle = getMaskClipStyle(ov);
+      const z = ov.maskZoom ?? 1;
+      const panX = ov.maskPanX ?? 0;
+      const panY = ov.maskPanY ?? 0;
+      const bw = ov.borderWidth ?? 0;
+      return (
+        <div
+          key={ov.id}
+          className="absolute pointer-events-none"
+          style={{
+            left: `${ov.x * 100}%`,
+            top: `${ov.y * 100}%`,
+            width: `${ov.width * 100}%`,
+            height: `${ov.height * 100}%`,
+            opacity: ov.opacity,
+            filter: ov.shadow ? 'drop-shadow(0 12px 24px rgba(0,0,0,0.48))' : undefined,
+          }}
+        >
+          <div
+            className="w-full h-full relative bg-black"
+            style={clipStyle}
+          >
+            <iframe
+              src={ov.overlayUrl}
+              title={ov.name}
+              allow="autoplay; camera; microphone; fullscreen"
+              sandbox="allow-scripts allow-same-origin"
+              className="absolute inset-0 w-full h-full border-0 bg-transparent"
+              style={{
+                transform: `translate(${panX}%, ${panY}%) scale(${z})`,
+                transformOrigin: 'center center',
+              }}
+            />
+          </div>
+          {bw > 0 &&
+            (ov.maskShape === 'hexagon' || ov.maskShape === 'diamond' ? (
+              <svg
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                className="absolute inset-0 w-full h-full pointer-events-none"
+              >
+                <polygon
+                  points={
+                    ov.maskShape === 'hexagon'
+                      ? '50,1 96,26 96,74 50,99 4,74 4,26'
+                      : '50,1 99,50 50,99 1,50'
+                  }
+                  fill="none"
+                  stroke={ov.borderColor || '#FFFFFF'}
+                  strokeWidth={bw * 2}
+                  vectorEffect="non-scaling-stroke"
+                />
+              </svg>
+            ) : ov.maskShape === 'circle' ? (
+              <svg
+                viewBox="0 0 100 100"
+                preserveAspectRatio="xMidYMid meet"
+                className="absolute inset-0 w-full h-full pointer-events-none"
+              >
+                <circle
+                  cx="50"
+                  cy="50"
+                  r="49"
+                  fill="none"
+                  stroke={ov.borderColor || '#FFFFFF'}
+                  strokeWidth={bw * 2}
+                  vectorEffect="non-scaling-stroke"
+                />
+              </svg>
+            ) : (
+              <div
+                className="absolute inset-0 pointer-events-none"
+                style={{
+                  ...clipStyle,
+                  border: `${bw}px solid ${ov.borderColor || '#FFFFFF'}`,
+                }}
+              />
+            ))}
+        </div>
+      );
+    });
+  };
+
+  // Pure CSS selection outline & resize handle (never drawn into recorded canvas!)
+  const renderSelectionOverlay = (scene: StudioScene | undefined) => {
+    if (cleanOutputMode || isRecording || !scene || !selectedSourceId) return null;
+    const sel = scene.sources.find((s) => s.id === selectedSourceId);
+    if (!sel || !sel.visible) return null;
+
+    return (
+      <div
+        className="absolute pointer-events-none"
         style={{
-          left: `${ov.x * 100}%`,
-          top: `${ov.y * 100}%`,
-          width: `${ov.width * 100}%`,
-          height: `${ov.height * 100}%`,
-          opacity: ov.opacity,
-          borderRadius: `${ov.borderRadius}px`,
+          left: `${sel.x * 100}%`,
+          top: `${sel.y * 100}%`,
+          width: `${sel.width * 100}%`,
+          height: `${sel.height * 100}%`,
+          border: sel.locked ? '2px dashed #F59E0B' : '2px solid #3B82F6',
         }}
-      />
-    ));
+      >
+        {!sel.locked && (
+          <div className="absolute -right-1.5 -bottom-1.5 w-3 h-3 bg-white border-2 border-[#2563EB] rounded-xs" />
+        )}
+      </div>
+    );
   };
 
   const activeAspectClass =
@@ -1541,6 +1992,13 @@ export default function App() {
       />
       {/* Hidden video element powering Picture-in-Picture Virtual Camera output */}
       <video ref={pipVideoRef} muted playsInline className="hidden" />
+      {/* Off-screen live video decoder sink (keep tiny non-zero opacity so Chrome never skips frames) */}
+      <div
+        ref={videoSinkRef}
+        aria-hidden="true"
+        className="fixed -left-[9999px] top-0 w-2 h-2 overflow-hidden pointer-events-none"
+        style={{ opacity: 0.001 }}
+      />
 
       {/* Top Bar */}
       {!cleanOutputMode && (
@@ -1640,6 +2098,8 @@ export default function App() {
               <span className="hidden sm:inline">Output</span>
             </button>
 
+            <PWAInstallButton />
+
             <div className="w-px h-5 bg-[#262B38] mx-0.5" />
 
             {isRecording && (
@@ -1659,7 +2119,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={isRecording ? stopRecording : startRecording}
+              onClick={handleRecordClick}
               className={`flex items-center gap-1.5 h-8 px-3 rounded text-xs font-semibold transition-colors whitespace-nowrap ${
                 isRecording
                   ? 'bg-[#DC2626] hover:bg-[#B91C1C] text-white'
@@ -1775,6 +2235,7 @@ export default function App() {
                   className="w-full h-full block cursor-move touch-none"
                 />
                 {renderBrowserOverlays(editableScene)}
+                {renderSelectionOverlay(editableScene)}
               </div>
             </div>
 
@@ -1804,6 +2265,7 @@ export default function App() {
                 </span>
               </div>
               <div
+                ref={stageWrapperRef}
                 className={`relative ${activeAspectClass} max-h-[calc(100%-24px)] max-w-full w-auto h-full bg-black border border-[#3B2629] rounded overflow-hidden shadow-lg`}
               >
                 <canvas
@@ -1816,6 +2278,7 @@ export default function App() {
           </div>
         ) : (
           <div
+            ref={stageWrapperRef}
             className={`relative ${activeAspectClass} ${
               cleanOutputMode
                 ? 'max-h-screen max-w-screen'
@@ -1836,6 +2299,7 @@ export default function App() {
               }`}
             />
             {renderBrowserOverlays(programScene)}
+            {renderSelectionOverlay(programScene)}
           </div>
         )}
       </main>
@@ -1973,6 +2437,12 @@ export default function App() {
                         >
                           {src.name}
                         </span>
+                        {src.overlayWidget === 'browser-url' &&
+                          src.overlayHasLiveStream && (
+                            <span className="text-[10px] font-medium text-[#4ADE80] shrink-0">
+                              Bound
+                            </span>
+                          )}
                       </div>
                       <div className="flex items-center gap-0.5 shrink-0">
                         <button
@@ -2054,6 +2524,7 @@ export default function App() {
             <div className="flex-1 min-h-0">
               <SourcePropertiesPanel
                 source={selectedSource}
+                aspectRatio={outputSettings.aspectRatio}
                 onUpdate={updateSource}
                 videoDevices={videoDevices}
                 onSwitchWebcamDevice={(srcId, devId) =>
@@ -2062,6 +2533,9 @@ export default function App() {
                 onRecaptureScreen={(srcId) =>
                   void captureScreenIntoSource(srcId)
                 }
+                onBindOverlayTab={(srcId) => void bindOverlayTab(srcId)}
+                onBindOverlayWebcam={(srcId) => void bindOverlayWebcam(srcId)}
+                onUnbindOverlayStream={unbindOverlayStream}
               />
             </div>
           </div>
@@ -2081,6 +2555,13 @@ export default function App() {
               onSelectMicId={(id) => void handleSelectMicId(id)}
               onSelectOutputId={(id) => void handleSelectOutputId(id)}
               onRefreshDevices={() => void refreshDevices()}
+              voiceFxEnabled={voiceFx.enabled}
+              voiceFxPresetLabel={voiceFxPresetLabel}
+              voiceOnlyActive={voiceFx.enabled && Boolean(voiceFx.muteOtherAudioWhileMic)}
+              onOpenVoiceStudio={() => setShowVoiceStudio(true)}
+              onToggleVoiceFx={() =>
+                setVoiceFx((prev) => ({ ...prev, enabled: !prev.enabled }))
+              }
             />
           </div>
 
@@ -2177,6 +2658,7 @@ export default function App() {
             scenes,
             transition,
             audioChannels,
+            voiceFx,
             destinations,
             outputSettings,
           })
@@ -2184,6 +2666,116 @@ export default function App() {
         onImportJson={(f) => void handleImportJson(f)}
         outputLabel={dims.label}
       />
+
+      <VoiceStudioModal
+        open={showVoiceStudio}
+        onClose={() => setShowVoiceStudio(false)}
+        audioEngine={audioEngineRef.current}
+        voiceFx={voiceFx}
+        onChangeVoiceFx={(patch) =>
+          setVoiceFx((prev) => ({ ...prev, ...patch }))
+        }
+        onSelectPreset={handleSelectVoicePreset}
+        micActive={micActive}
+        onToggleMicCapture={() => void toggleMicCapture(selectedMicId || undefined)}
+        monitoring={Boolean(audioChannels.mic.monitoring)}
+        onToggleMonitoring={() =>
+          updateAudioChannel('mic', {
+            monitoring: !audioChannels.mic.monitoring,
+          })
+        }
+      />
+
+      {/* Smart Recording Mode Prompt for scenes containing unbound Browser URL Overlays */}
+      {recordPromptOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          onClick={() => setRecordPromptOpen(false)}
+        >
+          <div
+            className="w-full max-w-md bg-[#12151C] border border-[#262B38] rounded-lg overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#232732]">
+              <h2 className="text-sm font-semibold text-white">
+                Include Browser Overlay in Recording
+              </h2>
+              <button
+                type="button"
+                onClick={() => setRecordPromptOpen(false)}
+                className="p-1 text-[#9CA3AF] hover:text-white rounded"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-[#CBD5E1]">
+              <p className="leading-relaxed">
+                Cross-origin URLs (like <span className="font-mono text-[#E2E8F0]">iphone-webcam/viewer.html</span>) cannot be copied into a raw canvas recording due to browser security. Pick how to capture your live webcam video:
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setRecordPromptOpen(false);
+                  void startStageCaptureRecording();
+                }}
+                className="w-full text-left p-3 bg-[#1D2A44] hover:bg-[#243456] border border-[#3B82F6]/60 rounded-md transition-colors"
+              >
+                <div className="font-semibold text-white">
+                  Record Live Stage + Webcam Overlay
+                </div>
+                <div className="text-[11px] text-[#BFDBFE] mt-0.5">
+                  Choose <strong>This Tab</strong> in the browser picker — records the exact masked webcam video and audio.
+                </div>
+              </button>
+              {unboundOverlayId && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setRecordPromptOpen(false);
+                    await bindOverlayTab(unboundOverlayId);
+                  }}
+                  className="w-full text-left p-3 bg-[#171B24] hover:bg-[#202634] border border-[#2A3040] rounded-md transition-colors"
+                >
+                  <div className="font-semibold text-white">
+                    Bind Viewer Tab into Mask (Best for 9:16 &amp; Live)
+                  </div>
+                  <div className="text-[11px] text-[#9CA3AF] mt-0.5">
+                    Pick your webcam viewer tab so it draws directly inside the canvas mask for recording, transitions &amp; streaming.
+                  </div>
+                </button>
+              )}
+              {unboundOverlayId && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setRecordPromptOpen(false);
+                    await bindOverlayWebcam(unboundOverlayId);
+                  }}
+                  className="w-full text-left p-3 bg-[#171B24] hover:bg-[#202634] border border-[#2A3040] rounded-md transition-colors"
+                >
+                  <div className="font-semibold text-white">
+                    Switch to Direct Camera Device
+                  </div>
+                  <div className="text-[11px] text-[#9CA3AF] mt-0.5">
+                    Uses your USB / Mac / Continuity Camera directly with zero extra tab capture.
+                  </div>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setRecordPromptOpen(false);
+                  startCanvasRecording();
+                }}
+                className="w-full py-1.5 px-3 text-[11px] text-[#7D8596] hover:text-[#CBD5E1] transition-colors"
+              >
+                Skip overlay and record background only
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

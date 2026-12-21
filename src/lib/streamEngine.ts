@@ -3,16 +3,15 @@ import type { OutputSettings, StreamDestination } from '../types/studio';
 export function pickRecordingMimeType(preferred: OutputSettings['preferredCodec']): string {
   const candidatesByPref: Record<OutputSettings['preferredCodec'], string[]> = {
     auto: [
-      'video/webm;codecs=vp9,opus',
-      'video/webm;codecs=h264,opus',
       'video/webm;codecs=vp8,opus',
-      'video/mp4;codecs=avc1,mp4a.40.2',
+      'video/webm;codecs=vp9,opus',
       'video/webm',
+      'video/mp4;codecs=avc1,mp4a.40.2',
     ],
     vp9: ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp9', 'video/webm'],
     vp8: ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp8', 'video/webm'],
     h264: ['video/webm;codecs=h264,opus', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/webm'],
-    mp4: ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4', 'video/webm;codecs=h264,opus', 'video/webm'],
+    mp4: ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'],
   };
 
   for (const mime of candidatesByPref[preferred]) {

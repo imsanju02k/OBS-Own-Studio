@@ -7,6 +7,8 @@ import type {
   StreamDestination,
   StudioScene,
   TransitionConfig,
+  VoiceEnhancementSettings,
+  VoicePresetId,
 } from '../types/studio';
 
 export const DEFAULT_BACKDROPS = {
@@ -392,3 +394,152 @@ export const DEFAULT_OUTPUT_SETTINGS: OutputSettings = {
   preferredCodec: 'auto',
   relayUrl: 'ws://localhost:8080',
 };
+
+export interface VoicePresetDefinition {
+  id: Exclude<VoicePresetId, 'custom'>;
+  name: string;
+  description: string;
+  settings: Omit<VoiceEnhancementSettings, 'enabled' | 'preset'>;
+}
+
+export const VOICE_PRESETS: VoicePresetDefinition[] = [
+  {
+    id: 'podcast-pro',
+    name: 'Podcast Pro',
+    description: 'Warm chest tone, clean mids, noise cancellation & broadcast punch.',
+    settings: {
+      highPassHz: 85,
+      lowPassHz: 14500,
+      lowWarmthDb: 4.5,
+      mudCutDb: -3.5,
+      presenceDb: 3.5,
+      airDb: 2.0,
+      warmthDrive: 22,
+      compression: 62,
+      deEsser: true,
+      noiseGate: true,
+      noiseGateThresholdDb: -44,
+      noiseCancelStrength: 72,
+      voiceFocus: true,
+      muteOtherAudioWhileMic: false,
+      outputBoost: 1.25,
+    },
+  },
+  {
+    id: 'isolated-voice',
+    name: 'Voice Isolation',
+    description: 'Blocks distant voices, fans & room noise so only you are heard.',
+    settings: {
+      highPassHz: 110,
+      lowPassHz: 11500,
+      lowWarmthDb: 2.5,
+      mudCutDb: -4.0,
+      presenceDb: 4.2,
+      airDb: 1.5,
+      warmthDrive: 14,
+      compression: 68,
+      deEsser: true,
+      noiseGate: true,
+      noiseGateThresholdDb: -38,
+      noiseCancelStrength: 92,
+      voiceFocus: true,
+      muteOtherAudioWhileMic: true,
+      outputBoost: 1.32,
+    },
+  },
+  {
+    id: 'deep-radio',
+    name: 'Deep Radio',
+    description: 'Rich FM announcer bass, tight mud cut, subtle analog tube drive.',
+    settings: {
+      highPassHz: 65,
+      lowPassHz: 13000,
+      lowWarmthDb: 7.0,
+      mudCutDb: -4.5,
+      presenceDb: 2.5,
+      airDb: 1.5,
+      warmthDrive: 38,
+      compression: 76,
+      deEsser: true,
+      noiseGate: true,
+      noiseGateThresholdDb: -43,
+      noiseCancelStrength: 75,
+      voiceFocus: true,
+      muteOtherAudioWhileMic: false,
+      outputBoost: 1.32,
+    },
+  },
+  {
+    id: 'crisp-studio',
+    name: 'Crisp Studio',
+    description: 'Bright modern creator voice with clear articulation & silky air.',
+    settings: {
+      highPassHz: 95,
+      lowPassHz: 16000,
+      lowWarmthDb: 1.5,
+      mudCutDb: -3.0,
+      presenceDb: 4.5,
+      airDb: 4.0,
+      warmthDrive: 10,
+      compression: 52,
+      deEsser: true,
+      noiseGate: true,
+      noiseGateThresholdDb: -46,
+      noiseCancelStrength: 62,
+      voiceFocus: true,
+      muteOtherAudioWhileMic: false,
+      outputBoost: 1.2,
+    },
+  },
+  {
+    id: 'warm-broadcast',
+    name: 'Warm Broadcast',
+    description: 'Smooth storytelling tone with gentle highs & soft dynamics.',
+    settings: {
+      highPassHz: 75,
+      lowPassHz: 13500,
+      lowWarmthDb: 5.0,
+      mudCutDb: -2.5,
+      presenceDb: 1.5,
+      airDb: 1.0,
+      warmthDrive: 28,
+      compression: 46,
+      deEsser: true,
+      noiseGate: true,
+      noiseGateThresholdDb: -48,
+      noiseCancelStrength: 55,
+      voiceFocus: true,
+      muteOtherAudioWhileMic: false,
+      outputBoost: 1.18,
+    },
+  },
+  {
+    id: 'natural',
+    name: 'Natural',
+    description: 'Clean unprocessed mic with only a subtle low-cut rumble filter.',
+    settings: {
+      highPassHz: 45,
+      lowPassHz: 20000,
+      lowWarmthDb: 0,
+      mudCutDb: 0,
+      presenceDb: 0,
+      airDb: 0,
+      warmthDrive: 0,
+      compression: 0,
+      deEsser: false,
+      noiseGate: false,
+      noiseGateThresholdDb: -58,
+      noiseCancelStrength: 0,
+      voiceFocus: false,
+      muteOtherAudioWhileMic: false,
+      outputBoost: 1.0,
+    },
+  },
+];
+
+export const DEFAULT_VOICE_FX: VoiceEnhancementSettings = {
+  enabled: true,
+  preset: 'podcast-pro',
+  ...VOICE_PRESETS[0].settings,
+};
+

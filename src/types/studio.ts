@@ -45,6 +45,16 @@ export interface SourceFitMode {
   mode: 'cover' | 'contain' | 'stretch';
 }
 
+export type SourceMaskShape =
+  | 'none'
+  | 'rounded'
+  | 'circle'
+  | 'oval'
+  | 'squircle'
+  | 'hexagon'
+  | 'diamond'
+  | 'arch';
+
 export interface StudioSource {
   id: string;
   name: string;
@@ -61,6 +71,13 @@ export interface StudioSource {
   mirror: boolean;
   shadow: boolean;
   fit: 'cover' | 'contain' | 'stretch';
+  /** Mask shape & crop/zoom framing */
+  maskShape?: SourceMaskShape;
+  maskZoom?: number; // 1.0 to 3.0
+  maskPanX?: number; // -50 to 50 (% offset)
+  maskPanY?: number; // -50 to 50 (% offset)
+  borderWidth?: number; // 0 to 16 px (at 1080p baseline)
+  borderColor?: string;
   /** Media / appearance settings */
   color?: string;
   gradientEnd?: string;
@@ -75,6 +92,7 @@ export interface StudioSource {
   /** Overlay widget settings */
   overlayWidget?: OverlayWidgetType;
   overlayUrl?: string;
+  overlayHasLiveStream?: boolean;
   countdownSeconds?: number;
   countdownTargetTs?: number;
   loopVideo?: boolean;
@@ -99,6 +117,35 @@ export interface AudioChannelSettings {
   echoCancellation?: boolean;
   autoGainControl?: boolean;
   monitoring?: boolean;
+}
+
+export type VoicePresetId =
+  | 'natural'
+  | 'podcast-pro'
+  | 'isolated-voice'
+  | 'deep-radio'
+  | 'crisp-studio'
+  | 'warm-broadcast'
+  | 'custom';
+
+export interface VoiceEnhancementSettings {
+  enabled: boolean;
+  preset: VoicePresetId;
+  highPassHz: number; // 20..180
+  lowPassHz: number; // 7000..20000
+  lowWarmthDb: number; // -6..10 @ 150 Hz
+  mudCutDb: number; // -8..4 @ 320 Hz
+  presenceDb: number; // -6..10 @ 3200 Hz
+  airDb: number; // -6..8 @ 10000 Hz
+  warmthDrive: number; // 0..100 (% subtle tube saturation)
+  compression: number; // 0..100 (% broadcast punch & leveling)
+  deEsser: boolean;
+  noiseGate: boolean;
+  noiseGateThresholdDb: number; // -65..-22
+  noiseCancelStrength: number; // 0..100 (adaptive noise floor & spectral suppression)
+  voiceFocus: boolean; // Prioritize close vocal formants over distant voices & room noise
+  muteOtherAudioWhileMic: boolean; // Voice-only mode: silence system & media buses
+  outputBoost: number; // 0.5..2.2 (linear makeup gain)
 }
 
 export type StreamPlatform = 'youtube' | 'twitch' | 'whip' | 'custom-rtmp';

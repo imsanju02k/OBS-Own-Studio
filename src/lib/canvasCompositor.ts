@@ -1,4 +1,6 @@
+import type { CSSProperties } from 'react';
 import type {
+  SourceMaskShape,
   StudioScene,
   StudioSource,
   TransitionConfig,
@@ -25,7 +27,6 @@ export function applyEasing(t: number, easing: TransitionEasing): number {
       ? 4 * clamped * clamped * clamped
       : 1 - Math.pow(-2 * clamped + 2, 3) / 2;
   }
-  // ease-out cubic
   return 1 - Math.pow(1 - clamped, 3);
 }
 
@@ -51,6 +52,123 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
+export function traceMaskPath(
+  ctx: CanvasRenderingContext2D,
+  shape: SourceMaskShape | undefined,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius: number
+) {
+  const mask = shape || (radius > 0 ? 'rounded' : 'none');
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+
+  ctx.beginPath();
+  switch (mask) {
+    case 'circle': {
+      const r = Math.min(w, h) / 2;
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.closePath();
+      return;
+    }
+    case 'oval': {
+      ctx.ellipse(cx, cy, w / 2, h / 2, 0, 0, Math.PI * 2);
+      ctx.closePath();
+      return;
+    }
+    case 'squircle': {
+      const s = Math.min(w, h) * 0.34;
+      drawRoundedRectPath(ctx, x, y, w, h, Math.max(radius, s));
+      return;
+    }
+    case 'hexagon': {
+      const rx = w / 2;
+      const ry = h / 2;
+      const pts: Array<[number, number]> = [
+        [cx, cy - ry],
+        [cx + rx * 0.92, cy - ry * 0.48],
+        [cx + rx * 0.92, cy + ry * 0.48],
+        [cx, cy + ry],
+        [cx - rx * 0.92, cy + ry * 0.48],
+        [cx - rx * 0.92, cy - ry * 0.48],
+      ];
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.closePath();
+      return;
+    }
+    case 'diamond': {
+      ctx.moveTo(cx, y);
+      ctx.lineTo(x + w, cy);
+      ctx.lineTo(cx, y + h);
+      ctx.lineTo(x, cy);
+      ctx.closePath();
+      return;
+    }
+    case 'arch': {
+      const r = Math.min(w / 2, h * 0.55);
+      ctx.moveTo(x, y + h);
+      ctx.lineTo(x, y + r);
+      ctx.arcTo(x, y, cx, y, r);
+      ctx.arcTo(x + w, y, x + w, y + r, r);
+      ctx.lineTo(x + w, y + h);
+      ctx.closePath();
+      return;
+    }
+    case 'rounded': {
+      const r = radius > 0 ? radius : Math.min(w, h) * 0.08;
+      drawRoundedRectPath(ctx, x, y, w, h, r);
+      return;
+    }
+    default: {
+      if (radius > 0) {
+        drawRoundedRectPath(ctx, x, y, w, h, radius);
+      } else {
+        ctx.rect(x, y, w, h);
+      }
+      return;
+    }
+  }
+}
+
+/** Matching CSS clip-path / border-radius style for live DOM iframe overlays */
+export function getMaskClipStyle(src: StudioSource): CSSProperties {
+  const shape = src.maskShape || (src.borderRadius > 0 ? 'rounded' : 'none');
+  const style: CSSProperties = { overflow: 'hidden' };
+
+  switch (shape) {
+    case 'circle':
+      style.clipPath = 'circle(closest-side at 50% 50%)';
+      break;
+    case 'oval':
+      style.borderRadius = '50%';
+      break;
+    case 'squircle':
+      style.borderRadius = '28%';
+      break;
+    case 'hexagon':
+      style.clipPath =
+        'polygon(50% 0%, 96% 26%, 96% 74%, 50% 100%, 4% 74%, 4% 26%)';
+      break;
+    case 'diamond':
+      style.clipPath = 'polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)';
+      break;
+    case 'arch':
+      style.borderRadius = '50% 50% 0 0 / 42% 42% 0 0';
+      break;
+    case 'rounded':
+      style.borderRadius = `${Math.max(12, src.borderRadius)}px`;
+      break;
+    default:
+      style.borderRadius = src.borderRadius > 0 ? `${src.borderRadius}px` : '0px';
+      break;
+  }
+
+  return style;
+}
+
 function drawFittedMedia(
   ctx: CanvasRenderingContext2D,
   el: HTMLVideoElement | HTMLImageElement,
@@ -60,12 +178,21 @@ function drawFittedMedia(
   y: number,
   w: number,
   h: number,
-  fit: 'cover' | 'contain' | 'stretch'
+  fit: 'cover' | 'contain' | 'stretch',
+  zoom = 1,
+  panX = 0,
+  panY = 0
 ) {
   if (srcW <= 0 || srcH <= 0) return;
 
+  const z = Math.max(1, Math.min(3, zoom));
+
   if (fit === 'stretch') {
-    ctx.drawImage(el, x, y, w, h);
+    const dw = w * z;
+    const dh = h * z;
+    const dx = x + (w - dw) / 2 + (panX / 100) * w;
+    const dy = y + (h - dh) / 2 + (panY / 100) * h;
+    ctx.drawImage(el, dx, dy, dw, dh);
     return;
   }
 
@@ -73,30 +200,34 @@ function drawFittedMedia(
   const dstAspect = w / h;
 
   if (fit === 'cover') {
-    let sx = 0;
-    let sy = 0;
-    let sw = srcW;
-    let sh = srcH;
+    let baseW = w;
+    let baseH = h;
     if (srcAspect > dstAspect) {
-      sw = srcH * dstAspect;
-      sx = (srcW - sw) / 2;
+      baseH = h;
+      baseW = h * srcAspect;
     } else {
-      sh = srcW / dstAspect;
-      sy = (srcH - sh) / 2;
+      baseW = w;
+      baseH = w / srcAspect;
     }
-    ctx.drawImage(el, sx, sy, sw, sh, x, y, w, h);
+    const dw = baseW * z;
+    const dh = baseH * z;
+    const dx = x + (w - dw) / 2 + (panX / 100) * w;
+    const dy = y + (h - dh) / 2 + (panY / 100) * h;
+    ctx.drawImage(el, dx, dy, dw, dh);
   } else {
-    let dx = x;
-    let dy = y;
-    let dw = w;
-    let dh = h;
+    let baseW = w;
+    let baseH = h;
     if (srcAspect > dstAspect) {
-      dh = w / srcAspect;
-      dy = y + (h - dh) / 2;
+      baseW = w;
+      baseH = w / srcAspect;
     } else {
-      dw = h * srcAspect;
-      dx = x + (w - dw) / 2;
+      baseH = h;
+      baseW = h * srcAspect;
     }
+    const dw = baseW * z;
+    const dh = baseH * z;
+    const dx = x + (w - dw) / 2 + (panX / 100) * w;
+    const dy = y + (h - dh) / 2 + (panY / 100) * h;
     ctx.drawImage(el, dx, dy, dw, dh);
   }
 }
@@ -155,7 +286,8 @@ function drawOverlayWidget(
   w: number,
   h: number,
   canvasH: number,
-  nowMs: number
+  nowMs: number,
+  registry: MediaRegistry
 ) {
   const widget = src.overlayWidget || 'lower-third';
   const accent = src.accentColor || '#2563EB';
@@ -167,7 +299,6 @@ function drawOverlayWidget(
     drawRoundedRectPath(ctx, x, y, w, h, src.borderRadius * scale);
     ctx.fill();
 
-    // Crisp broadcast side stripe
     ctx.fillStyle = accent;
     drawRoundedRectPath(ctx, x, y, Math.max(6 * scale, w * 0.018), h, 2 * scale);
     ctx.fill();
@@ -274,25 +405,54 @@ function drawOverlayWidget(
   }
 
   if (widget === 'browser-url') {
-    // Renders crisp translucent backdrop frame; live HTML iframe overlay floats on preview stage
-    ctx.fillStyle = 'rgba(15, 18, 26, 0.78)';
-    drawRoundedRectPath(ctx, x, y, w, h, src.borderRadius * scale);
-    ctx.fill();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = Math.max(1.5, 2 * scale);
-    ctx.setLineDash([8 * scale, 6 * scale]);
-    drawRoundedRectPath(ctx, x, y, w, h, src.borderRadius * scale);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    // 1. If a live capture stream (tab/window/camera/direct video URL) is bound, draw real pixels!
+    const video = registry.videos.get(src.id);
+    if (video && video.readyState >= 2 && video.videoWidth > 0) {
+      drawFittedMedia(
+        ctx,
+        video,
+        video.videoWidth,
+        video.videoHeight,
+        x,
+        y,
+        w,
+        h,
+        src.fit || 'cover',
+        src.maskZoom ?? 1,
+        src.maskPanX ?? 0,
+        src.maskPanY ?? 0
+      );
+      return;
+    }
 
-    ctx.fillStyle = textColor;
-    ctx.font = `600 ${Math.round(Math.min(h * 0.12, 22 * scale))}px "Plus Jakarta Sans", sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(src.name || 'Browser Overlay', x + w / 2, y + h * 0.44, w * 0.88);
-    ctx.fillStyle = 'rgba(148,163,184,0.9)';
-    ctx.font = `400 ${Math.round(Math.min(h * 0.08, 16 * scale))}px "JetBrains Mono", monospace`;
-    ctx.fillText(src.overlayUrl || 'No URL configured', x + w / 2, y + h * 0.6, w * 0.88);
+    // 2. If URL is a direct image / MJPEG feed, draw directly onto canvas
+    if (
+      src.overlayUrl &&
+      /\.(png|jpe?g|webp|gif|mjpg|mjpeg)(\?|$)/i.test(src.overlayUrl)
+    ) {
+      const img = getOrLoadImage(registry, src.overlayUrl);
+      if (img) {
+        drawFittedMedia(
+          ctx,
+          img,
+          img.naturalWidth,
+          img.naturalHeight,
+          x,
+          y,
+          w,
+          h,
+          src.fit || 'cover',
+          src.maskZoom ?? 1,
+          src.maskPanX ?? 0,
+          src.maskPanY ?? 0
+        );
+        return;
+      }
+    }
+
+    // 3. Otherwise stay clean dark/transparent — never burn instructional text into user videos
+    ctx.fillStyle = 'rgba(10, 12, 16, 0.42)';
+    ctx.fillRect(x, y, w, h);
   }
 }
 
@@ -312,22 +472,31 @@ export function drawSource(
   const h = src.height * canvasH;
   const scale = canvasH / 1080;
   const radius = src.borderRadius * scale;
+  const isBrowserOverlay =
+    src.type === 'overlay' && src.overlayWidget === 'browser-url';
+  const useMask =
+    isBrowserOverlay || (src.type !== 'text' && src.type !== 'overlay');
 
   ctx.save();
   ctx.globalAlpha = Math.max(0, Math.min(1, src.opacity));
 
-  if (src.shadow) {
-    ctx.shadowColor = 'rgba(0,0,0,0.45)';
-    ctx.shadowBlur = 24 * scale;
-    ctx.shadowOffsetY = 8 * scale;
+  if (src.shadow && useMask) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.52)';
+    ctx.shadowBlur = 28 * scale;
+    ctx.shadowOffsetY = 10 * scale;
+    traceMaskPath(ctx, src.maskShape, x, y, w, h, radius);
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fill();
+    ctx.restore();
   }
 
-  if (src.type !== 'text' && src.type !== 'overlay') {
-    drawRoundedRectPath(ctx, x, y, w, h, radius);
+  ctx.save();
+  if (useMask) {
+    traceMaskPath(ctx, src.maskShape, x, y, w, h, radius);
     ctx.clip();
   }
 
-  // Mirror transform for webcam/media
   if (src.mirror) {
     ctx.translate(x + w, y);
     ctx.scale(-1, 1);
@@ -348,7 +517,20 @@ export function drawSource(
   } else if (src.type === 'image' && src.assetUrl) {
     const img = getOrLoadImage(registry, src.assetUrl);
     if (img) {
-      drawFittedMedia(ctx, img, img.naturalWidth, img.naturalHeight, x, y, w, h, src.fit);
+      drawFittedMedia(
+        ctx,
+        img,
+        img.naturalWidth,
+        img.naturalHeight,
+        x,
+        y,
+        w,
+        h,
+        src.fit,
+        src.maskZoom ?? 1,
+        src.maskPanX ?? 0,
+        src.maskPanY ?? 0
+      );
     } else {
       ctx.fillStyle = '#151921';
       ctx.fillRect(x, y, w, h);
@@ -356,13 +538,23 @@ export function drawSource(
   } else if (src.type === 'webcam' || src.type === 'screen' || src.type === 'video') {
     const video = registry.videos.get(src.id);
     if (video && video.readyState >= 2 && video.videoWidth > 0) {
-      drawFittedMedia(ctx, video, video.videoWidth, video.videoHeight, x, y, w, h, src.fit);
+      drawFittedMedia(
+        ctx,
+        video,
+        video.videoWidth,
+        video.videoHeight,
+        x,
+        y,
+        w,
+        h,
+        src.fit,
+        src.maskZoom ?? 1,
+        src.maskPanX ?? 0,
+        src.maskPanY ?? 0
+      );
     } else {
       ctx.fillStyle = '#141720';
       ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = 'rgba(255,255,255,0.12)';
-      ctx.lineWidth = Math.max(1, 2 * scale);
-      ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
       ctx.fillStyle = 'rgba(203,213,225,0.75)';
       ctx.font = `500 ${Math.round(Math.max(14, Math.min(28 * scale, h * 0.1)))}px "DM Sans", sans-serif`;
       ctx.textAlign = 'center';
@@ -404,20 +596,35 @@ export function drawSource(
       );
     }
   } else if (src.type === 'overlay') {
-    drawOverlayWidget(ctx, src, x, y, w, h, canvasH, nowMs);
+    drawOverlayWidget(ctx, src, x, y, w, h, canvasH, nowMs, registry);
+  }
+
+  ctx.restore();
+
+  // Optional crisp broadcast mask ring border
+  if (useMask && (src.borderWidth ?? 0) > 0) {
+    ctx.save();
+    traceMaskPath(ctx, src.maskShape, x, y, w, h, radius);
+    ctx.strokeStyle = src.borderColor || '#FFFFFF';
+    ctx.lineWidth = (src.borderWidth ?? 3) * scale * 2;
+    ctx.stroke();
+    ctx.restore();
   }
 
   ctx.restore();
 }
 
+/**
+ * Pure broadcast renderer — NEVER draws selection boxes or UI handles onto the
+ * recording/streaming canvas. Selection outlines live purely in DOM CSS overlays.
+ */
 export function renderSceneToCanvas(
   ctx: CanvasRenderingContext2D,
   scene: StudioScene | undefined,
   canvasW: number,
   canvasH: number,
   registry: MediaRegistry,
-  nowMs: number,
-  selectedSourceId?: string | null
+  nowMs: number
 ) {
   ctx.save();
   ctx.fillStyle = '#07080B';
@@ -426,46 +633,6 @@ export function renderSceneToCanvas(
   if (scene) {
     for (const src of scene.sources) {
       drawSource(ctx, src, canvasW, canvasH, registry, nowMs);
-    }
-  }
-
-  // Interactive selection box for Preview/Edit stage only
-  if (selectedSourceId && scene) {
-    const selected = scene.sources.find((s) => s.id === selectedSourceId);
-    if (selected && selected.visible) {
-      const sx = selected.x * canvasW;
-      const sy = selected.y * canvasH;
-      const sw = selected.width * canvasW;
-      const sh = selected.height * canvasH;
-      const strokeW = Math.max(2, canvasH / 360);
-
-      ctx.save();
-      ctx.strokeStyle = selected.locked ? '#F59E0B' : '#3B82F6';
-      ctx.lineWidth = strokeW;
-      ctx.setLineDash(selected.locked ? [8, 6] : []);
-      ctx.strokeRect(sx, sy, sw, sh);
-      ctx.setLineDash([]);
-
-      if (!selected.locked) {
-        const handleSize = Math.max(10, canvasH / 72);
-        ctx.fillStyle = '#FFFFFF';
-        ctx.strokeStyle = '#2563EB';
-        ctx.lineWidth = Math.max(2, strokeW * 0.8);
-        // Bottom-right resize handle
-        ctx.fillRect(
-          sx + sw - handleSize / 2,
-          sy + sh - handleSize / 2,
-          handleSize,
-          handleSize
-        );
-        ctx.strokeRect(
-          sx + sw - handleSize / 2,
-          sy + sh - handleSize / 2,
-          handleSize,
-          handleSize
-        );
-      }
-      ctx.restore();
     }
   }
 
@@ -559,7 +726,6 @@ export function renderTransitionFrame(
       } else {
         ctx.drawImage(toCanvas, 0, 0, canvasW, canvasH);
       }
-      // Diagonal sweep bar across the frame
       const barW = canvasW * 0.42;
       const sweepX = -barW * 1.4 + p * (canvasW + barW * 2.8);
       ctx.save();

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AudioWaveform,
   Headphones,
   Mic,
   MicOff,
@@ -27,6 +28,11 @@ interface AudioMixerDockProps {
   onSelectMicId: (id: string) => void;
   onSelectOutputId: (id: string) => void;
   onRefreshDevices: () => void;
+  voiceFxEnabled: boolean;
+  voiceFxPresetLabel: string;
+  voiceOnlyActive?: boolean;
+  onOpenVoiceStudio: () => void;
+  onToggleVoiceFx: () => void;
 }
 
 const CHANNEL_ORDER: Array<'mic' | 'system' | 'media' | 'master'> = [
@@ -55,6 +61,11 @@ export function AudioMixerDock({
   onSelectMicId,
   onSelectOutputId,
   onRefreshDevices,
+  voiceFxEnabled,
+  voiceFxPresetLabel,
+  voiceOnlyActive = false,
+  onOpenVoiceStudio,
+  onToggleVoiceFx,
 }: AudioMixerDockProps) {
   const meterRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [showDsp, setShowDsp] = useState(false);
@@ -83,11 +94,24 @@ export function AudioMixerDock({
           <h3 className="text-xs font-semibold text-[#E5E7EB] whitespace-nowrap">
             Audio Mixer
           </h3>
-          <span className="text-[11px] text-[#7D8596] font-mono tabular-nums whitespace-nowrap">
+          <span className="text-[11px] text-[#7D8596] font-mono tabular-nums whitespace-nowrap hidden xl:inline">
             48 kHz
           </span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenVoiceStudio}
+            title="Open built-in Podcast Voice Studio"
+            className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+              voiceFxEnabled
+                ? 'bg-[#2563EB]/20 text-[#93C5FD] hover:bg-[#2563EB]/30'
+                : 'text-[#B8C0CC] hover:text-white hover:bg-[#232732]'
+            }`}
+          >
+            <AudioWaveform className="w-3 h-3" />
+            Voice FX
+          </button>
           <button
             type="button"
             onClick={() => audioEngine.playTestChime()}
@@ -187,9 +211,16 @@ export function AudioMixerDock({
           const ch = channels[id];
           const isMic = id === 'mic';
           const isMaster = id === 'master';
+          const silencedByVoiceOnly =
+            voiceOnlyActive && (id === 'system' || id === 'media');
 
           return (
-            <div key={id} className="px-3 py-2 space-y-1.5">
+            <div
+              key={id}
+              className={`px-3 py-2 space-y-1.5 ${
+                silencedByVoiceOnly ? 'opacity-55' : ''
+              }`}
+            >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <span
@@ -199,6 +230,11 @@ export function AudioMixerDock({
                   >
                     {ch.label}
                   </span>
+                  {silencedByVoiceOnly && (
+                    <span className="text-[10px] text-[#93C5FD] whitespace-nowrap shrink-0">
+                      Voice-Only
+                    </span>
+                  )}
                   {isMic && (
                     <button
                       type="button"
@@ -221,7 +257,7 @@ export function AudioMixerDock({
 
                 <div className="flex items-center gap-1.5 shrink-0">
                   <span className="text-[11px] font-mono tabular-nums text-[#8F97A7] w-14 text-right">
-                    {gainToDbLabel(ch.gain, ch.muted)}
+                    {gainToDbLabel(ch.gain, ch.muted || silencedByVoiceOnly)}
                   </span>
                   {isMic && (
                     <button
@@ -291,6 +327,33 @@ export function AudioMixerDock({
                   className="studio-slider flex-1"
                 />
               </div>
+
+              {isMic && (
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={onToggleVoiceFx}
+                    title="Toggle podcast voice enhancement on or off"
+                    className={`flex items-center gap-1.5 text-[11px] truncate transition-colors ${
+                      voiceFxEnabled
+                        ? 'text-[#93C5FD] hover:text-[#BFDBFE]'
+                        : 'text-[#7D8596] hover:text-[#C6CDD9]'
+                    }`}
+                  >
+                    <AudioWaveform className="w-3 h-3 shrink-0" />
+                    <span className="truncate">
+                      {voiceFxEnabled ? voiceFxPresetLabel : 'Voice FX Off'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenVoiceStudio}
+                    className="text-[11px] font-medium text-[#B8C0CC] hover:text-white transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Edit Voice
+                  </button>
+                </div>
+              )}
             </div>
           );
         })}

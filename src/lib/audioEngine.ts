@@ -1,15 +1,52 @@
-import type { AudioChannelSettings } from '../types/studio';
+import type { AudioChannelSettings, VoiceEnhancementSettings } from '../types/studio';
+import { DEFAULT_VOICE_FX } from './defaultScenes';
 
 type ChannelId = 'mic' | 'system' | 'media' | 'master';
+
+interface MicVocalChain {
+  preAnalyser: AnalyserNode;
+  preData: Float32Array<ArrayBuffer>;
+  preFreqData: Float32Array<ArrayBuffer>;
+  gateGain: GainNode;
+  highPass: BiquadFilterNode;
+  lowWarmth: BiquadFilterNode;
+  mudCut: BiquadFilterNode;
+  presence: BiquadFilterNode;
+  airShelf: BiquadFilterNode;
+  deEsser: BiquadFilterNode;
+  lowPass: BiquadFilterNode;
+  warmthShaper: WaveShaperNode;
+  compressor: DynamicsCompressorNode;
+  makeupGain: GainNode;
+}
+
+export interface MicGateState {
+  status: 'open' | 'closing' | 'closed';
+  currentDb: number;
+  noiseFloorDb: number;
+}
 
 interface ChannelNodes {
   gain: GainNode;
   pan?: StereoPannerNode;
-  highPass?: BiquadFilterNode;
-  compressor?: DynamicsCompressorNode;
   analyser: AnalyserNode;
+  compressor?: DynamicsCompressorNode;
   source?: MediaStreamAudioSourceNode | MediaElementAudioSourceNode;
   timeData: Float32Array<ArrayBuffer>;
+}
+
+/** Generates a smooth analog-style soft-clipping curve for podcast vocal warmth */
+function makeWarmthCurve(drivePct: number): Float32Array<ArrayBuffer> {
+  const samples = 1024;
+  const buffer = new ArrayBuffer(samples * 4);
+  const curve = new Float32Array(buffer);
+  const k = Math.max(0.01, (drivePct / 100) * 18);
+  const norm = Math.tanh(k);
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / samples - 1;
+    curve[i] = drivePct <= 0.5 ? x : Math.tanh(x * k) / norm;
+  }
+  return curve;
 }
 
 export class StudioAudioEngine {
@@ -17,24 +54,41 @@ export class StudioAudioEngine {
   private destination: MediaStreamAudioDestinationNode | null = null;
   private monitorGain: GainNode | null = null;
   private channels = new Map<ChannelId, ChannelNodes>();
+  private micChain: MicVocalChain | null = null;
   private micStream: MediaStream | null = null;
   private systemStreams = new Map<string, MediaStreamAudioSourceNode>();
   private mediaNodes = new Map<HTMLMediaElement, MediaElementAudioSourceNode>();
   private settings: Record<ChannelId, AudioChannelSettings>;
+  private voiceFx: VoiceEnhancementSettings = { ...DEFAULT_VOICE_FX };
   private activeMonitorDeviceId = '';
+  private gateOpen = 1;
+  private lastGateTickMs = 0;
+  private lastVoiceOpenMs = 0;
+  private noiseFloorDb = -62;
+  private lastCurrentDb = -100;
+  private gateStatus: 'open' | 'closing' | 'closed' = 'closed';
 
-  constructor(initialSettings: Record<ChannelId, AudioChannelSettings>) {
+  constructor(
+    initialSettings: Record<ChannelId, AudioChannelSettings>,
+    initialVoiceFx?: VoiceEnhancementSettings
+  ) {
     this.settings = structuredClone(initialSettings);
+    if (initialVoiceFx) {
+      this.voiceFx = { ...initialVoiceFx };
+    }
   }
 
   ensureContext(): AudioContext {
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
       this.ctx = new AudioCtx({ sampleRate: 48000 });
       const destination = this.ctx.createMediaStreamDestination();
       this.destination = destination;
 
-      // Build Master bus
+      // Build Master bus with broadcast brickwall limiter
       const masterGain = this.ctx.createGain();
       const masterComp = this.ctx.createDynamicsCompressor();
       masterComp.threshold.value = -2;
@@ -51,7 +105,7 @@ export class StudioAudioEngine {
       masterAnalyser.connect(destination);
 
       this.monitorGain = this.ctx.createGain();
-      this.monitorGain.gain.value = 0; // Only non-zero when mic/media monitoring enabled
+      this.monitorGain.gain.value = 0;
       this.monitorGain.connect(this.ctx.destination);
 
       this.channels.set('master', {
@@ -70,23 +124,100 @@ export class StudioAudioEngine {
         analyser.smoothingTimeConstant = 0.72;
 
         if (id === 'mic') {
+          // Full Studio Podcast Vocal Chain:
+          // Gain -> PreAnalyser (Noise Gate & Voice Focus) -> Gate -> HPF ->
+          // LowWarmth -> MudCut -> Presence -> AirShelf -> DeEsser -> LowPass ->
+          // WarmthShaper -> Compressor -> MakeupGain -> Pan -> PostAnalyser -> Master
+          const preAnalyser = this.ctx.createAnalyser();
+          preAnalyser.fftSize = 512;
+          preAnalyser.smoothingTimeConstant = 0.5;
+
+          const gateGain = this.ctx.createGain();
+          gateGain.gain.value = 1;
+
           const highPass = this.ctx.createBiquadFilter();
           highPass.type = 'highpass';
-          highPass.frequency.value = 80;
-          const comp = this.ctx.createDynamicsCompressor();
-          comp.threshold.value = -18;
-          comp.ratio.value = 4;
-          gain.connect(highPass);
-          highPass.connect(comp);
-          comp.connect(pan);
+          highPass.Q.value = 0.707;
+
+          const lowWarmth = this.ctx.createBiquadFilter();
+          lowWarmth.type = 'lowshelf';
+          lowWarmth.frequency.value = 150;
+
+          const mudCut = this.ctx.createBiquadFilter();
+          mudCut.type = 'peaking';
+          mudCut.frequency.value = 320;
+          mudCut.Q.value = 1.4;
+
+          const presence = this.ctx.createBiquadFilter();
+          presence.type = 'peaking';
+          presence.frequency.value = 3200;
+          presence.Q.value = 1.0;
+
+          const airShelf = this.ctx.createBiquadFilter();
+          airShelf.type = 'highshelf';
+          airShelf.frequency.value = 10000;
+
+          const deEsser = this.ctx.createBiquadFilter();
+          deEsser.type = 'peaking';
+          deEsser.frequency.value = 6500;
+          deEsser.Q.value = 3.2;
+
+          const lowPass = this.ctx.createBiquadFilter();
+          lowPass.type = 'lowpass';
+          lowPass.Q.value = 0.707;
+          lowPass.frequency.value = 14500;
+
+          const warmthShaper = this.ctx.createWaveShaper();
+          warmthShaper.oversample = '2x';
+          warmthShaper.curve = makeWarmthCurve(0);
+
+          const compressor = this.ctx.createDynamicsCompressor();
+          compressor.attack.value = 0.008;
+          compressor.release.value = 0.16;
+          compressor.knee.value = 10;
+
+          const makeupGain = this.ctx.createGain();
+          makeupGain.gain.value = 1;
+
+          gain.connect(preAnalyser);
+          preAnalyser.connect(gateGain);
+          gateGain.connect(highPass);
+          highPass.connect(lowWarmth);
+          lowWarmth.connect(mudCut);
+          mudCut.connect(presence);
+          presence.connect(airShelf);
+          airShelf.connect(deEsser);
+          deEsser.connect(lowPass);
+          lowPass.connect(warmthShaper);
+          warmthShaper.connect(compressor);
+          compressor.connect(makeupGain);
+          makeupGain.connect(pan);
           pan.connect(analyser);
           analyser.connect(masterGain);
+
+          this.micChain = {
+            preAnalyser,
+            preData: new Float32Array(new ArrayBuffer(preAnalyser.fftSize * 4)),
+            preFreqData: new Float32Array(
+              new ArrayBuffer(preAnalyser.frequencyBinCount * 4)
+            ),
+            gateGain,
+            highPass,
+            lowWarmth,
+            mudCut,
+            presence,
+            airShelf,
+            deEsser,
+            lowPass,
+            warmthShaper,
+            compressor,
+            makeupGain,
+          };
 
           this.channels.set(id, {
             gain,
             pan,
-            highPass,
-            compressor: comp,
+            compressor,
             analyser,
             timeData: new Float32Array(new ArrayBuffer(analyser.fftSize * 4)),
           });
@@ -103,10 +234,11 @@ export class StudioAudioEngine {
         }
       }
 
-      // Apply initial settings
+      // Apply initial channel & voice enhancement settings
       (Object.keys(this.settings) as ChannelId[]).forEach((id) => {
         this.applySettings(this.settings[id]);
       });
+      this.applyVoiceFx(this.voiceFx);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -121,36 +253,230 @@ export class StudioAudioEngine {
     if (!node || !this.ctx) return;
 
     const now = this.ctx.currentTime;
-    node.gain.gain.setTargetAtTime(cfg.muted ? 0 : cfg.gain, now, 0.02);
+    const forceSilenceOther =
+      (cfg.id === 'system' || cfg.id === 'media') &&
+      this.voiceFx.enabled &&
+      this.voiceFx.muteOtherAudioWhileMic;
+    node.gain.gain.setTargetAtTime(
+      cfg.muted || forceSilenceOther ? 0 : cfg.gain,
+      now,
+      0.02
+    );
     if (node.pan) {
       node.pan.pan.setTargetAtTime(cfg.pan, now, 0.02);
-    }
-    if (node.highPass) {
-      node.highPass.frequency.setTargetAtTime(cfg.highPass ? 80 : 10, now, 0.02);
-    }
-    if (node.compressor && cfg.id === 'mic') {
-      node.compressor.ratio.setTargetAtTime(cfg.compressor ? 4 : 1, now, 0.03);
     }
     if (node.compressor && cfg.id === 'master') {
       node.compressor.ratio.setTargetAtTime(cfg.compressor ? 12 : 1, now, 0.03);
     }
 
-    if (cfg.id === 'mic' && this.monitorGain) {
-      const micNode = this.channels.get('mic');
-      if (micNode) {
-        try {
-          micNode.analyser.disconnect(this.monitorGain);
-        } catch {
-          // Not connected
-        }
-        if (cfg.monitoring && !cfg.muted) {
-          micNode.analyser.connect(this.monitorGain);
-          this.monitorGain.gain.setTargetAtTime(0.85, now, 0.02);
-        } else {
-          this.monitorGain.gain.setTargetAtTime(0, now, 0.02);
+    if (cfg.id === 'mic') {
+      this.applyVoiceFx(this.voiceFx);
+      if (this.monitorGain) {
+        const micNode = this.channels.get('mic');
+        if (micNode) {
+          try {
+            micNode.analyser.disconnect(this.monitorGain);
+          } catch {
+            // Not connected
+          }
+          if (cfg.monitoring && !cfg.muted) {
+            micNode.analyser.connect(this.monitorGain);
+            this.monitorGain.gain.setTargetAtTime(0.92, now, 0.02);
+          } else {
+            this.monitorGain.gain.setTargetAtTime(0, now, 0.02);
+          }
         }
       }
     }
+  }
+
+  applyVoiceFx(fx: VoiceEnhancementSettings) {
+    this.voiceFx = { ...fx };
+    if (!this.ctx || !this.micChain) return;
+    const now = this.ctx.currentTime;
+    const c = this.micChain;
+
+    if (!fx.enabled) {
+      // Flat bypass honoring only basic DSP toggles if set
+      const hpfHz = this.settings.mic.highPass ? 70 : 12;
+      c.highPass.frequency.setTargetAtTime(hpfHz, now, 0.03);
+      c.lowWarmth.gain.setTargetAtTime(0, now, 0.03);
+      c.mudCut.gain.setTargetAtTime(0, now, 0.03);
+      c.presence.gain.setTargetAtTime(0, now, 0.03);
+      c.airShelf.gain.setTargetAtTime(0, now, 0.03);
+      c.deEsser.gain.setTargetAtTime(0, now, 0.03);
+      c.lowPass.frequency.setTargetAtTime(20000, now, 0.03);
+      c.warmthShaper.curve = makeWarmthCurve(0);
+      c.compressor.threshold.setTargetAtTime(-12, now, 0.03);
+      c.compressor.ratio.setTargetAtTime(
+        this.settings.mic.compressor ? 3 : 1,
+        now,
+        0.03
+      );
+      c.makeupGain.gain.setTargetAtTime(1, now, 0.03);
+      c.gateGain.gain.setTargetAtTime(1, now, 0.03);
+      this.gateStatus = 'open';
+      this.syncOtherBusMuting();
+      return;
+    }
+
+    c.highPass.frequency.setTargetAtTime(
+      Math.max(20, Math.min(200, fx.highPassHz)),
+      now,
+      0.03
+    );
+    c.lowWarmth.gain.setTargetAtTime(fx.lowWarmthDb, now, 0.03);
+    c.mudCut.gain.setTargetAtTime(fx.mudCutDb, now, 0.03);
+    c.presence.gain.setTargetAtTime(fx.presenceDb, now, 0.03);
+    c.airShelf.gain.setTargetAtTime(fx.airDb, now, 0.03);
+    c.deEsser.gain.setTargetAtTime(fx.deEsser ? -5.5 : 0, now, 0.03);
+    c.lowPass.frequency.setTargetAtTime(
+      Math.max(7000, Math.min(20000, fx.lowPassHz ?? 14500)),
+      now,
+      0.03
+    );
+    c.warmthShaper.curve = makeWarmthCurve(fx.warmthDrive);
+
+    const compNorm = Math.max(0, Math.min(1, fx.compression / 100));
+    c.compressor.threshold.setTargetAtTime(-8 - compNorm * 22, now, 0.03);
+    c.compressor.ratio.setTargetAtTime(1 + compNorm * 7, now, 0.03);
+    c.makeupGain.gain.setTargetAtTime(fx.outputBoost, now, 0.03);
+
+    if (!fx.noiseGate && (fx.noiseCancelStrength ?? 0) <= 2) {
+      c.gateGain.gain.setTargetAtTime(1, now, 0.03);
+      this.gateOpen = 1;
+      this.gateStatus = 'open';
+    }
+    this.syncOtherBusMuting();
+  }
+
+  /** Silences system & media buses when Voice-Only Mode is active so no other audio/voice enters the video */
+  private syncOtherBusMuting() {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const silenceOthers =
+      this.voiceFx.enabled && Boolean(this.voiceFx.muteOtherAudioWhileMic);
+    for (const id of ['system', 'media'] as const) {
+      const node = this.channels.get(id);
+      const cfg = this.settings[id];
+      if (!node || !cfg) continue;
+      node.gain.gain.setTargetAtTime(
+        cfg.muted || silenceOthers ? 0 : cfg.gain,
+        now,
+        0.025
+      );
+    }
+  }
+
+  /**
+   * Adaptive spectral noise-floor tracker & speech-band Voice Focus gate.
+   * Rejects room noise, AC/fans, keyboard clicks, and distant background voices
+   * so only the close, dominant speaker opens the vocal bus.
+   */
+  private tickNoiseGate() {
+    if (!this.ctx || !this.micChain || this.ctx.state !== 'running') return;
+    const cancelPct = this.voiceFx.noiseCancelStrength ?? 0;
+    if (!this.voiceFx.enabled || (!this.voiceFx.noiseGate && cancelPct <= 2)) {
+      this.gateStatus = 'open';
+      return;
+    }
+
+    const nowMs = performance.now();
+    if (nowMs - this.lastGateTickMs < 18) return;
+    this.lastGateTickMs = nowMs;
+
+    const c = this.micChain;
+    c.preAnalyser.getFloatTimeDomainData(c.preData);
+    c.preAnalyser.getFloatFrequencyData(c.preFreqData);
+
+    let sum = 0;
+    for (let i = 0; i < c.preData.length; i++) {
+      const s = c.preData[i];
+      sum += s * s;
+    }
+    const rms = Math.sqrt(sum / c.preData.length);
+    const currentDb = rms > 0.00001 ? 20 * Math.log10(rms) : -100;
+    this.lastCurrentDb = currentDb;
+
+    // Measure spectral energy: vocal formants (220-3200 Hz) vs rumble/hiss noise bands
+    const binHz = this.ctx.sampleRate / c.preAnalyser.fftSize;
+    let speechSum = 0;
+    let speechCount = 0;
+    let noiseSum = 0;
+    let noiseCount = 0;
+
+    for (let i = 1; i < c.preFreqData.length; i++) {
+      const hz = i * binHz;
+      const val = c.preFreqData[i];
+      if (!Number.isFinite(val)) continue;
+      if (hz >= 220 && hz <= 3200) {
+        speechSum += val;
+        speechCount++;
+      } else if (hz < 180 || hz > 4500) {
+        noiseSum += val;
+        noiseCount++;
+      }
+    }
+    const speechDb = speechCount > 0 ? speechSum / speechCount : -100;
+    const noiseDb = noiseCount > 0 ? noiseSum / noiseCount : -100;
+    const formantMarginDb = speechDb - noiseDb;
+
+    // Track quiet ambient noise floor adaptively (fast down, very slow up)
+    if (currentDb < this.noiseFloorDb) {
+      this.noiseFloorDb = this.noiseFloorDb * 0.72 + currentDb * 0.28;
+    } else if (currentDb < this.noiseFloorDb + 7) {
+      this.noiseFloorDb = this.noiseFloorDb * 0.992 + currentDb * 0.008;
+    }
+    this.noiseFloorDb = Math.max(-85, Math.min(-32, this.noiseFloorDb));
+
+    const strength = Math.max(0, Math.min(1, cancelPct / 100));
+    // Closed floor attenuation drops to near-total silence (-54 dB) at high strength
+    const closedGain = strength >= 0.8 ? 0.002 : 0.06 * (1 - strength) + 0.006;
+
+    // Combine user threshold with adaptive SNR margin above learned noise floor
+    const adaptiveThresh = this.noiseFloorDb + 6 + strength * 10;
+    const baseThresh = this.voiceFx.noiseGate
+      ? Math.max(this.voiceFx.noiseGateThresholdDb, adaptiveThresh - 4)
+      : adaptiveThresh;
+
+    const passesLevel = currentDb >= baseThresh;
+    const passesVoiceFocus =
+      !this.voiceFx.voiceFocus ||
+      formantMarginDb >= 2.5 + strength * 4.5 ||
+      currentDb >= baseThresh + 11;
+
+    const holdMs = 150 + (1 - strength) * 90;
+
+    let target = closedGain;
+    if (passesLevel && passesVoiceFocus) {
+      this.lastVoiceOpenMs = nowMs;
+      target = 1;
+      this.gateStatus = 'open';
+    } else if (nowMs - this.lastVoiceOpenMs < holdMs) {
+      // Natural hold tail prevents clipping word endings
+      target = 1;
+      this.gateStatus = 'closing';
+    } else if (currentDb >= baseThresh - 6 && passesVoiceFocus) {
+      // Soft expander slope right beneath threshold
+      const ratio = (currentDb - (baseThresh - 6)) / 6;
+      target = closedGain + (0.45 - closedGain) * Math.max(0, Math.min(1, ratio));
+      this.gateStatus = 'closing';
+    } else {
+      target = closedGain;
+      this.gateStatus = 'closed';
+    }
+
+    const tau = target > this.gateOpen ? 0.008 : 0.09 + (1 - strength) * 0.08;
+    this.gateOpen = target;
+    c.gateGain.gain.setTargetAtTime(target, this.ctx.currentTime, tau);
+  }
+
+  getMicGateState(): MicGateState {
+    return {
+      status: this.gateStatus,
+      currentDb: this.lastCurrentDb,
+      noiseFloorDb: this.noiseFloorDb,
+    };
   }
 
   async enableMicrophone(deviceId?: string): Promise<boolean> {
@@ -158,12 +484,16 @@ export class StudioAudioEngine {
     this.disableMicrophone();
 
     const micCfg = this.settings.mic;
+    const strongCancel =
+      this.voiceFx.enabled && (this.voiceFx.noiseCancelStrength ?? 0) > 0;
     const constraints: MediaStreamConstraints = {
       audio: {
         deviceId: deviceId ? { exact: deviceId } : undefined,
-        noiseSuppression: micCfg.noiseSuppression ?? true,
-        echoCancellation: micCfg.echoCancellation ?? true,
-        autoGainControl: micCfg.autoGainControl ?? false,
+        channelCount: 1,
+        noiseSuppression: strongCancel || (micCfg.noiseSuppression ?? true),
+        echoCancellation: strongCancel || (micCfg.echoCancellation ?? true),
+        // Disable AGC so room noise & distant voices are NOT boosted between words
+        autoGainControl: false,
         sampleRate: 48000,
       },
       video: false,
@@ -178,6 +508,7 @@ export class StudioAudioEngine {
         src.connect(micNode.gain);
         micNode.source = src;
       }
+      this.applyVoiceFx(this.voiceFx);
       return true;
     } catch {
       return false;
@@ -297,8 +628,9 @@ export class StudioAudioEngine {
     return this.destination?.stream ?? null;
   }
 
-  /** Returns normalized 0..1 RMS levels for VU meters */
+  /** Returns normalized 0..1 RMS levels for VU meters (and updates noise gate) */
   getLevels(): Record<ChannelId, number> {
+    this.tickNoiseGate();
     const result: Record<ChannelId, number> = {
       mic: 0,
       system: 0,
@@ -317,7 +649,6 @@ export class StudioAudioEngine {
         sum += s * s;
       }
       const rms = Math.sqrt(sum / node.timeData.length);
-      // Scale for visual broadcast meter responsiveness
       result[id] = Math.min(1, rms * 3.4);
     }
     return result;
