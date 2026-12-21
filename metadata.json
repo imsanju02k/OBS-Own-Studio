@@ -1,0 +1,6 @@
+{
+  "name": "AirStage Studio",
+  "description": "Browser-based live streaming, 4K/HD screen recording, multi-scene compositing, audio mixing, browser overlays, virtual camera output, and multistreaming studio for YouTube, Twitch, and custom URLs.",
+  "requestFramePermissions": ["camera", "microphone", "display-capture"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
