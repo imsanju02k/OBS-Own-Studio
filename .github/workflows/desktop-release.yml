@@ -30,16 +30,16 @@ jobs:
       - name: Install web dependencies
         run: |
           if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
+            npm ci --no-audit --no-fund --legacy-peer-deps
           else
-            npm install --no-audit --no-fund
+            npm install --no-audit --no-fund --legacy-peer-deps
           fi
 
       - name: Build AirStage Studio web bundle
         run: npm run build
 
       - name: Install Electron packager
-        run: npm install --no-save --no-audit --no-fund electron electron-builder
+        run: npm install --no-save --no-audit --no-fund --legacy-peer-deps electron electron-builder
 
       - name: Package Windows MSI & Setup EXE
         if: runner.os == 'Windows'
