@@ -1,11 +1,16 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioWaveform,
+  Circle,
+  Download,
   Headphones,
   Mic,
   MicOff,
+  Play,
   RotateCcw,
   ShieldCheck,
+  Square,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -14,6 +19,7 @@ import type {
 } from '../types/studio';
 import { VOICE_PRESETS } from '../lib/defaultScenes';
 import type { StudioAudioEngine } from '../lib/audioEngine';
+import { renderVoiceSampleToWav } from '../lib/wavExport';
 
 interface VoiceStudioModalProps {
   open: boolean;
@@ -49,27 +55,35 @@ function buildEqCurvePath(fx: VoiceEnhancementSettings, width: number, height: n
 
     let db = 0;
     if (fx.enabled) {
-      // High-pass roll-off (12 dB/oct approximation)
-      if (freq < fx.highPassHz * 1.4) {
+      const cancelNorm = Math.max(0, Math.min(1, (fx.noiseCancelStrength ?? 0) / 100));
+      // Steep 24 dB/oct high-pass roll-off when noise cancellation is active
+      if (freq < fx.highPassHz * 1.5) {
         const ratio = Math.max(0.05, freq / fx.highPassHz);
-        db += -20 * Math.log10(Math.sqrt(1 + Math.pow(1 / ratio, 4)));
+        const slope = cancelNorm >= 0.2 ? 2 : 1;
+        db += slope * -20 * Math.log10(Math.sqrt(1 + Math.pow(1 / ratio, 4)));
       }
-      // Low warmth shelf @ 150 Hz
-      const lowBlend = 1 / (1 + Math.pow(freq / 150, 2.2));
+      // Low warmth shelf @ 145 Hz
+      const lowBlend = 1 / (1 + Math.pow(freq / 145, 2.2));
       db += fx.lowWarmthDb * lowBlend;
 
-      // Mud cut peaking @ 320 Hz
-      const mudOct = Math.log2(freq / 320);
-      db += fx.mudCutDb * Math.exp(-Math.pow(mudOct / 0.58, 2));
+      // Mud cut peaking @ 300 Hz
+      const mudOct = Math.log2(freq / 300);
+      db += fx.mudCutDb * Math.exp(-Math.pow(mudOct / 0.56, 2));
 
-      // Presence peaking @ 3200 Hz
-      const presOct = Math.log2(freq / 3200);
-      db += fx.presenceDb * Math.exp(-Math.pow(presOct / 0.72, 2));
+      // Subtle room-box cut @ 540 Hz when noise cancellation is strong
+      if (cancelNorm >= 0.4) {
+        const boxOct = Math.log2(freq / 540);
+        db += -2.8 * cancelNorm * Math.exp(-Math.pow(boxOct / 0.42, 2));
+      }
+
+      // Presence peaking @ 3400 Hz
+      const presOct = Math.log2(freq / 3400);
+      db += fx.presenceDb * Math.exp(-Math.pow(presOct / 0.7, 2));
 
       // De-Esser notch @ 6500 Hz
       if (fx.deEsser) {
         const dessOct = Math.log2(freq / 6500);
-        db += -5.0 * Math.exp(-Math.pow(dessOct / 0.28, 2));
+        db += -5.8 * Math.exp(-Math.pow(dessOct / 0.28, 2));
       }
 
       // Air shelf @ 10000 Hz
@@ -107,6 +121,53 @@ export function VoiceStudioModal({
   const meterBarRef = useRef<HTMLDivElement | null>(null);
   const peakDbRef = useRef<HTMLSpanElement | null>(null);
   const gateStatusRef = useRef<HTMLSpanElement | null>(null);
+  const [calibrating, setCalibrating] = useState(false);
+  const [calibratedNote, setCalibratedNote] = useState<string | null>(null);
+  const [sampleBuffer, setSampleBuffer] = useState<AudioBuffer | null>(null);
+  const [sampleDurationSec, setSampleDurationSec] = useState(0);
+  const [isRecordingSample, setIsRecordingSample] = useState(false);
+  const [sampleRecSeconds, setSampleRecSeconds] = useState(0);
+  const [isSamplePlaying, setIsSamplePlaying] = useState(false);
+  const [isExportingWav, setIsExportingWav] = useState(false);
+  const [sampleStatus, setSampleStatus] = useState<string | null>(null);
+
+  const sampleRecorderRef = useRef<MediaRecorder | null>(null);
+  const sampleChunksRef = useRef<Blob[]>([]);
+  const sampleTimerRef = useRef<number | null>(null);
+  const maxSampleSec = 15;
+
+  const stopSampleRecording = () => {
+    if (sampleTimerRef.current !== null) {
+      window.clearInterval(sampleTimerRef.current);
+      sampleTimerRef.current = null;
+    }
+    const rec = sampleRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        // ignore
+      }
+    }
+    sampleRecorderRef.current = null;
+    setIsRecordingSample(false);
+  };
+
+  // Stop sample recording/playback if modal closes or unmounts
+  useEffect(() => {
+    if (!open) {
+      stopSampleRecording();
+      audioEngine.stopSamplePlayback();
+      setIsSamplePlaying(false);
+    }
+    return () => {
+      if (sampleTimerRef.current !== null) {
+        window.clearInterval(sampleTimerRef.current);
+        sampleTimerRef.current = null;
+      }
+      audioEngine.stopSamplePlayback();
+    };
+  }, [open, audioEngine]);
 
   // Real-time 60fps mic level bar + noise gate status with zero React re-renders
   useEffect(() => {
@@ -115,6 +176,7 @@ export function VoiceStudioModal({
     const tick = () => {
       const level = audioEngine.getLevels().mic;
       const gate = audioEngine.getMicGateState();
+      const testingSample = audioEngine.isSamplePlaying();
       if (meterBarRef.current) {
         meterBarRef.current.style.transform = `scaleX(${Math.min(1, level)})`;
       }
@@ -124,14 +186,14 @@ export function VoiceStudioModal({
           level > 0.002 ? `${db.toFixed(1)} dB` : '-∞ dB';
       }
       if (gateStatusRef.current) {
-        if (!micActive) {
+        if (!micActive && !testingSample) {
           gateStatusRef.current.textContent = 'Mic Off';
           gateStatusRef.current.style.color = '#7D8596';
         } else if (!voiceFx.enabled) {
           gateStatusRef.current.textContent = 'Raw Audio';
           gateStatusRef.current.style.color = '#9CA3AF';
         } else if (gate.status === 'open') {
-          gateStatusRef.current.textContent = 'Voice Open';
+          gateStatusRef.current.textContent = testingSample ? 'Test Open' : 'Voice Open';
           gateStatusRef.current.style.color = '#4ADE80';
         } else if (gate.status === 'closing') {
           gateStatusRef.current.textContent = 'Holding Tail';
@@ -164,6 +226,164 @@ export function VoiceStudioModal({
     });
   };
 
+  const handleLearnRoomNoise = async () => {
+    if (!micActive) {
+      setCalibratedNote('Enable your microphone first, then stay quiet for 2s.');
+      return;
+    }
+    setCalibrating(true);
+    setCalibratedNote('Stay quiet… measuring room noise (2s)');
+    const res = await audioEngine.calibrateRoomNoise(2000);
+    setCalibrating(false);
+    onChangeVoiceFx({
+      enabled: true,
+      noiseGate: true,
+      voiceFocus: true,
+      noiseGateThresholdDb: res.recommendedThresholdDb,
+      noiseCancelStrength: Math.max(voiceFx.noiseCancelStrength ?? 80, 88),
+      preset: 'custom',
+    });
+    setCalibratedNote(
+      `Room floor ${res.noiseFloorDb} dB → gate set to ${res.recommendedThresholdDb} dB.`
+    );
+  };
+
+  const handleToggleRecordSample = () => {
+    if (isRecordingSample) {
+      stopSampleRecording();
+      return;
+    }
+    audioEngine.stopSamplePlayback();
+    setIsSamplePlaying(false);
+
+    const stream = audioEngine.getRawMicStream();
+    if (!stream) {
+      setSampleStatus('Click Enable Microphone first, then record your sample.');
+      return;
+    }
+
+    const mimeCandidates = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/ogg;codecs=opus',
+      'audio/mp4',
+    ];
+    const mimeType = mimeCandidates.find(
+      (t) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t)
+    );
+
+    try {
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+      sampleChunksRef.current = [];
+      sampleRecorderRef.current = recorder;
+      setSampleRecSeconds(0);
+      setIsRecordingSample(true);
+      setSampleStatus('Recording raw mic sample… speak clearly (auto-stops at 15s).');
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          sampleChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        if (sampleTimerRef.current !== null) {
+          window.clearInterval(sampleTimerRef.current);
+          sampleTimerRef.current = null;
+        }
+        setIsRecordingSample(false);
+        const chunks = sampleChunksRef.current;
+        if (chunks.length === 0) {
+          setSampleStatus('No audio captured. Try speaking again.');
+          return;
+        }
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        void audioEngine
+          .decodeAudioBlob(blob)
+          .then((decoded) => {
+            setSampleBuffer(decoded);
+            setSampleDurationSec(decoded.duration);
+            setSampleStatus(
+              `Sample ready (${decoded.duration.toFixed(1)}s) — click Play Test and switch voice profiles below.`
+            );
+          })
+          .catch(() => {
+            setSampleStatus('Could not decode audio sample. Please record again.');
+          });
+      };
+
+      recorder.start(200);
+      const startedAt = Date.now();
+      sampleTimerRef.current = window.setInterval(() => {
+        const elapsed = Math.min(maxSampleSec, (Date.now() - startedAt) / 1000);
+        setSampleRecSeconds(elapsed);
+        if (elapsed >= maxSampleSec) {
+          stopSampleRecording();
+        }
+      }, 100);
+    } catch {
+      setIsRecordingSample(false);
+      setSampleStatus('Could not start sample recorder in this browser.');
+    }
+  };
+
+  const handleTogglePlaySample = () => {
+    if (!sampleBuffer) return;
+    if (isSamplePlaying) {
+      audioEngine.stopSamplePlayback();
+      setIsSamplePlaying(false);
+      setSampleStatus(
+        `Paused (${sampleDurationSec.toFixed(1)}s) — press Play Test or export .WAV.`
+      );
+      return;
+    }
+    audioEngine.playSampleThroughMicChain(sampleBuffer, true, () => {
+      setIsSamplePlaying(false);
+    });
+    setIsSamplePlaying(true);
+    setSampleStatus(
+      'Looping through live recording chain — click any profile below to compare.'
+    );
+  };
+
+  const handleClearSample = () => {
+    stopSampleRecording();
+    audioEngine.stopSamplePlayback();
+    setIsSamplePlaying(false);
+    setSampleBuffer(null);
+    setSampleDurationSec(0);
+    setSampleRecSeconds(0);
+    setSampleStatus(null);
+  };
+
+  const handleExportSampleWav = async () => {
+    if (!sampleBuffer || isExportingWav) return;
+    setIsExportingWav(true);
+    const label = voiceFx.enabled ? voiceFx.preset : 'raw';
+    setSampleStatus(`Rendering ${label} recording test to .WAV…`);
+    try {
+      const wavBlob = await renderVoiceSampleToWav(sampleBuffer, voiceFx);
+      const url = URL.createObjectURL(wavBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `airstage-voice-${label}.wav`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 3000);
+      setSampleStatus(`Saved airstage-voice-${label}.wav (matches real recording output).`);
+    } catch {
+      setSampleStatus('Failed to export .WAV test file.');
+    } finally {
+      setIsExportingWav(false);
+    }
+  };
+
+  const formatTimer = (sec: number) =>
+    `00:${Math.floor(sec).toString().padStart(2, '0')}`;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
@@ -179,12 +399,12 @@ export function VoiceStudioModal({
             <AudioWaveform className="w-4 h-4 text-[#60A5FA] shrink-0" />
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-white truncate">
-                Podcast Voice Studio
+                Documentary &amp; Podcast Voice Studio
               </h2>
               <p className="text-[11px] text-[#8E96A6] truncate">
                 {voiceFx.enabled
                   ? voiceFx.preset === 'custom'
-                    ? 'Custom vocal EQ & dynamics active'
+                    ? 'Custom vocal EQ, anti-hum & noise cancellation active'
                     : `${VOICE_PRESETS.find((p) => p.id === voiceFx.preset)?.name ?? 'Preset'} active`
                   : 'Bypassed — raw microphone signal'}
               </p>
@@ -282,19 +502,120 @@ export function VoiceStudioModal({
             </p>
           </div>
 
-          {/* Noise Cancellation & Single-Voice Isolation */}
-          <div className="p-3.5 bg-[#0E1015] border border-[#232732] rounded-md space-y-3">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-[#4ADE80] shrink-0" />
-              <div>
+          {/* Voice Sample Recorder & Real-Time Profile Tester */}
+          <div className="p-3.5 bg-[#0E1015] border border-[#232732] rounded-md space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
                 <h3 className="text-xs font-semibold text-[#E5E7EB]">
-                  Noise Cancellation &amp; Voice Isolation
+                  Voice Sample &amp; Profile Tester
                 </h3>
                 <p className="text-[11px] text-[#7D8596]">
-                  Blocks fans, room hiss, keyboard clicks &amp; background voices so only your voice comes through.
+                  Record one clip, loop it through the live recording chain, compare every profile, or export a real .WAV test.
                 </p>
               </div>
+              <span className="text-[11px] font-mono tabular-nums text-[#9CA3AF] shrink-0">
+                {isRecordingSample
+                  ? `${formatTimer(sampleRecSeconds)} / 00:${maxSampleSec}`
+                  : sampleBuffer
+                    ? `${sampleDurationSec.toFixed(1)}s ready`
+                    : `Max ${maxSampleSec}s`}
+              </span>
             </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleToggleRecordSample}
+                className={`flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium rounded border transition-colors whitespace-nowrap ${
+                  isRecordingSample
+                    ? 'bg-[#DC2626]/20 text-[#FCA5A5] border-[#DC2626]/60 hover:bg-[#DC2626]/30'
+                    : 'bg-[#171B24] text-[#E5E7EB] border-[#2A3040] hover:bg-[#1F2532]'
+                }`}
+              >
+                {isRecordingSample ? (
+                  <Square className="w-3 h-3 fill-current" />
+                ) : (
+                  <Circle className="w-3 h-3 fill-[#DC2626] text-[#DC2626]" />
+                )}
+                {isRecordingSample ? 'Stop Recording' : 'Record Sample'}
+              </button>
+
+              <button
+                type="button"
+                disabled={!sampleBuffer || isRecordingSample}
+                onClick={handleTogglePlaySample}
+                className={`flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium rounded border transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                  isSamplePlaying
+                    ? 'bg-[#2563EB]/25 text-[#93C5FD] border-[#3B82F6]/60'
+                    : 'bg-[#171B24] text-[#E5E7EB] border-[#2A3040] hover:bg-[#1F2532]'
+                }`}
+              >
+                {isSamplePlaying ? (
+                  <Square className="w-3 h-3 fill-current" />
+                ) : (
+                  <Play className="w-3 h-3 fill-current" />
+                )}
+                {isSamplePlaying ? 'Stop Test' : 'Play Test'}
+              </button>
+
+              <button
+                type="button"
+                disabled={!sampleBuffer || isRecordingSample || isExportingWav}
+                onClick={() => void handleExportSampleWav()}
+                className="flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium rounded border border-[#2C374F] bg-[#1B2230] hover:bg-[#242E42] text-[#93C5FD] transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {isExportingWav ? 'Rendering…' : 'Export .WAV'}
+              </button>
+
+              {sampleBuffer && (
+                <button
+                  type="button"
+                  onClick={handleClearSample}
+                  title="Delete recorded sample"
+                  aria-label="Delete recorded sample"
+                  className="flex items-center justify-center h-7 w-7 text-[#8E96A6] hover:text-[#FCA5A5] hover:bg-[#1F2532] rounded border border-transparent hover:border-[#2A3040] transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {sampleStatus && (
+              <p className="text-[11px] font-mono tabular-nums text-[#93C5FD]">
+                {sampleStatus}
+              </p>
+            )}
+          </div>
+
+          {/* Noise Cancellation & Single-Voice Isolation */}
+          <div className="p-3.5 bg-[#0E1015] border border-[#232732] rounded-md space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="w-4 h-4 text-[#4ADE80] shrink-0" />
+                <div>
+                  <h3 className="text-xs font-semibold text-[#E5E7EB]">
+                    Noise Cancellation &amp; Voice Isolation
+                  </h3>
+                  <p className="text-[11px] text-[#7D8596]">
+                    24 dB/oct rumble cut, 50/60 Hz hum notch, dynamic hiss cut &amp; background-safe gate.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={calibrating}
+                onClick={() => void handleLearnRoomNoise()}
+                className="h-7 px-2.5 text-[11px] font-medium bg-[#1B2230] hover:bg-[#242E42] disabled:opacity-60 text-[#93C5FD] border border-[#2C374F] rounded transition-colors whitespace-nowrap shrink-0"
+              >
+                {calibrating ? 'Measuring (2s)…' : 'Learn Room Noise (2s)'}
+              </button>
+            </div>
+            {calibratedNote && (
+              <p className="text-[11px] font-mono tabular-nums text-[#86EFAC]">
+                {calibratedNote}
+              </p>
+            )}
 
             <div
               className={`grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 transition-opacity ${
@@ -377,7 +698,7 @@ export function VoiceStudioModal({
                 <span className="text-[11px] text-[#93C5FD]">Custom tuning</span>
               )}
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {VOICE_PRESETS.map((preset) => {
                 const active = voiceFx.enabled && voiceFx.preset === preset.id;
                 return (

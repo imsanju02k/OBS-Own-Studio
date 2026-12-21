@@ -9,11 +9,16 @@ interface MicVocalChain {
   preFreqData: Float32Array<ArrayBuffer>;
   gateGain: GainNode;
   highPass: BiquadFilterNode;
+  highPass2: BiquadFilterNode;
+  humNotch50: BiquadFilterNode;
+  humNotch60: BiquadFilterNode;
   lowWarmth: BiquadFilterNode;
   mudCut: BiquadFilterNode;
+  roomBoxCut: BiquadFilterNode;
   presence: BiquadFilterNode;
   airShelf: BiquadFilterNode;
   deEsser: BiquadFilterNode;
+  dynHissCut: BiquadFilterNode;
   lowPass: BiquadFilterNode;
   warmthShaper: WaveShaperNode;
   compressor: DynamicsCompressorNode;
@@ -78,6 +83,12 @@ export class StudioAudioEngine {
   private noiseFloorDb = -62;
   private lastCurrentDb = -100;
   private gateStatus: 'open' | 'closing' | 'closed' = 'closed';
+  private gateTimerId: number | null = null;
+  private isCalibrating = false;
+  private calibrationSamples: number[] = [];
+  private sampleSource: AudioBufferSourceNode | null = null;
+  private samplePlaying = false;
+  private savedExtraMicGains = new Map<string, number>();
 
   constructor(
     initialSettings: Record<ChannelId, AudioChannelSettings>,
@@ -135,9 +146,11 @@ export class StudioAudioEngine {
         analyser.smoothingTimeConstant = 0.72;
 
         if (id === 'mic') {
-          // Full Studio Podcast Vocal Chain:
-          // Gain -> PreAnalyser (Noise Gate & Voice Focus) -> Gate -> HPF ->
-          // LowWarmth -> MudCut -> Presence -> AirShelf -> DeEsser -> LowPass ->
+          // Full Studio Documentary & Podcast Vocal Chain:
+          // Gain (primary + extraMics summed at preAnalyser) ->
+          // PreAnalyser (Noise Gate & Voice Focus) -> Gate -> 24dB/oct HPF ->
+          // 50Hz/60Hz Hum Notches -> LowWarmth -> MudCut -> RoomBoxCut ->
+          // Presence -> AirShelf -> DeEsser -> Dynamic Hiss Cut -> LowPass ->
           // WarmthShaper -> Compressor -> MakeupGain -> Pan -> PostAnalyser -> Master
           const preAnalyser = this.ctx.createAnalyser();
           preAnalyser.fftSize = 512;
@@ -150,41 +163,66 @@ export class StudioAudioEngine {
           highPass.type = 'highpass';
           highPass.Q.value = 0.707;
 
+          const highPass2 = this.ctx.createBiquadFilter();
+          highPass2.type = 'highpass';
+          highPass2.Q.value = 0.707;
+
+          const humNotch50 = this.ctx.createBiquadFilter();
+          humNotch50.type = 'peaking';
+          humNotch50.frequency.value = 50;
+          humNotch50.Q.value = 10;
+
+          const humNotch60 = this.ctx.createBiquadFilter();
+          humNotch60.type = 'peaking';
+          humNotch60.frequency.value = 60;
+          humNotch60.Q.value = 10;
+
           const lowWarmth = this.ctx.createBiquadFilter();
           lowWarmth.type = 'lowshelf';
-          lowWarmth.frequency.value = 150;
+          lowWarmth.frequency.value = 145;
 
           const mudCut = this.ctx.createBiquadFilter();
           mudCut.type = 'peaking';
-          mudCut.frequency.value = 320;
-          mudCut.Q.value = 1.4;
+          mudCut.frequency.value = 300;
+          mudCut.Q.value = 1.5;
+
+          const roomBoxCut = this.ctx.createBiquadFilter();
+          roomBoxCut.type = 'peaking';
+          roomBoxCut.frequency.value = 540;
+          roomBoxCut.Q.value = 2.1;
 
           const presence = this.ctx.createBiquadFilter();
           presence.type = 'peaking';
-          presence.frequency.value = 3200;
-          presence.Q.value = 1.0;
+          presence.frequency.value = 3400;
+          presence.Q.value = 1.05;
 
           const airShelf = this.ctx.createBiquadFilter();
           airShelf.type = 'highshelf';
-          airShelf.frequency.value = 10000;
+          airShelf.frequency.value = 10500;
 
           const deEsser = this.ctx.createBiquadFilter();
           deEsser.type = 'peaking';
           deEsser.frequency.value = 6500;
           deEsser.Q.value = 3.2;
 
+          // Dynamic hiss suppressor: smoothly ducks high-freq fan/static noise during quiet gaps
+          const dynHissCut = this.ctx.createBiquadFilter();
+          dynHissCut.type = 'highshelf';
+          dynHissCut.frequency.value = 4200;
+          dynHissCut.gain.value = 0;
+
           const lowPass = this.ctx.createBiquadFilter();
           lowPass.type = 'lowpass';
           lowPass.Q.value = 0.707;
-          lowPass.frequency.value = 14500;
+          lowPass.frequency.value = 13500;
 
           const warmthShaper = this.ctx.createWaveShaper();
           warmthShaper.oversample = '2x';
           warmthShaper.curve = makeWarmthCurve(0);
 
           const compressor = this.ctx.createDynamicsCompressor();
-          compressor.attack.value = 0.008;
-          compressor.release.value = 0.16;
+          compressor.attack.value = 0.006;
+          compressor.release.value = 0.14;
           compressor.knee.value = 10;
 
           const makeupGain = this.ctx.createGain();
@@ -193,12 +231,17 @@ export class StudioAudioEngine {
           gain.connect(preAnalyser);
           preAnalyser.connect(gateGain);
           gateGain.connect(highPass);
-          highPass.connect(lowWarmth);
+          highPass.connect(highPass2);
+          highPass2.connect(humNotch50);
+          humNotch50.connect(humNotch60);
+          humNotch60.connect(lowWarmth);
           lowWarmth.connect(mudCut);
-          mudCut.connect(presence);
+          mudCut.connect(roomBoxCut);
+          roomBoxCut.connect(presence);
           presence.connect(airShelf);
           airShelf.connect(deEsser);
-          deEsser.connect(lowPass);
+          deEsser.connect(dynHissCut);
+          dynHissCut.connect(lowPass);
           lowPass.connect(warmthShaper);
           warmthShaper.connect(compressor);
           compressor.connect(makeupGain);
@@ -214,11 +257,16 @@ export class StudioAudioEngine {
             ),
             gateGain,
             highPass,
+            highPass2,
+            humNotch50,
+            humNotch60,
             lowWarmth,
             mudCut,
+            roomBoxCut,
             presence,
             airShelf,
             deEsser,
+            dynHissCut,
             lowPass,
             warmthShaper,
             compressor,
@@ -250,6 +298,11 @@ export class StudioAudioEngine {
         this.applySettings(this.settings[id]);
       });
       this.applyVoiceFx(this.voiceFx);
+
+      // Run noise gate on a background-safe interval so tab-switching during screen recording never stops noise cancellation
+      if (this.gateTimerId === null) {
+        this.gateTimerId = window.setInterval(() => this.tickNoiseGate(), 16);
+      }
     }
 
     if (this.ctx.state === 'suspended') {
@@ -282,7 +335,7 @@ export class StudioAudioEngine {
 
     if (cfg.id === 'mic') {
       this.applyVoiceFx(this.voiceFx);
-      if (this.monitorGain) {
+      if (this.monitorGain && !this.samplePlaying) {
         const micNode = this.channels.get('mic');
         if (micNode) {
           try {
@@ -311,11 +364,16 @@ export class StudioAudioEngine {
       // Flat bypass honoring only basic DSP toggles if set
       const hpfHz = this.settings.mic.highPass ? 70 : 12;
       c.highPass.frequency.setTargetAtTime(hpfHz, now, 0.03);
+      c.highPass2.frequency.setTargetAtTime(12, now, 0.03);
+      c.humNotch50.gain.setTargetAtTime(0, now, 0.03);
+      c.humNotch60.gain.setTargetAtTime(0, now, 0.03);
       c.lowWarmth.gain.setTargetAtTime(0, now, 0.03);
       c.mudCut.gain.setTargetAtTime(0, now, 0.03);
+      c.roomBoxCut.gain.setTargetAtTime(0, now, 0.03);
       c.presence.gain.setTargetAtTime(0, now, 0.03);
       c.airShelf.gain.setTargetAtTime(0, now, 0.03);
       c.deEsser.gain.setTargetAtTime(0, now, 0.03);
+      c.dynHissCut.gain.setTargetAtTime(0, now, 0.03);
       c.lowPass.frequency.setTargetAtTime(20000, now, 0.03);
       c.warmthShaper.curve = makeWarmthCurve(0);
       c.compressor.threshold.setTargetAtTime(-12, now, 0.03);
@@ -331,18 +389,29 @@ export class StudioAudioEngine {
       return;
     }
 
-    c.highPass.frequency.setTargetAtTime(
-      Math.max(20, Math.min(200, fx.highPassHz)),
+    const cancelNorm = Math.max(0, Math.min(1, (fx.noiseCancelStrength ?? 0) / 100));
+    const hpfHz = Math.max(20, Math.min(200, fx.highPassHz));
+    c.highPass.frequency.setTargetAtTime(hpfHz, now, 0.03);
+    // Engage steep 24 dB/oct second HPF stage when noise cancellation is active
+    c.highPass2.frequency.setTargetAtTime(
+      cancelNorm >= 0.2 ? Math.max(20, hpfHz * 0.92) : 12,
       now,
       0.03
     );
+    // Cut 50 Hz (India/EU) & 60 Hz (US) electrical/AC mains hum
+    const humDb = cancelNorm >= 0.2 ? -6 - cancelNorm * 10 : 0;
+    c.humNotch50.gain.setTargetAtTime(humDb, now, 0.03);
+    c.humNotch60.gain.setTargetAtTime(humDb, now, 0.03);
+
     c.lowWarmth.gain.setTargetAtTime(fx.lowWarmthDb, now, 0.03);
     c.mudCut.gain.setTargetAtTime(fx.mudCutDb, now, 0.03);
+    // Subtle room-boxiness notch removes hollow bedroom echo
+    c.roomBoxCut.gain.setTargetAtTime(cancelNorm >= 0.4 ? -2.8 * cancelNorm : 0, now, 0.03);
     c.presence.gain.setTargetAtTime(fx.presenceDb, now, 0.03);
     c.airShelf.gain.setTargetAtTime(fx.airDb, now, 0.03);
-    c.deEsser.gain.setTargetAtTime(fx.deEsser ? -5.5 : 0, now, 0.03);
+    c.deEsser.gain.setTargetAtTime(fx.deEsser ? -5.8 : 0, now, 0.03);
     c.lowPass.frequency.setTargetAtTime(
-      Math.max(7000, Math.min(20000, fx.lowPassHz ?? 14500)),
+      Math.max(7000, Math.min(20000, fx.lowPassHz ?? 13500)),
       now,
       0.03
     );
@@ -355,6 +424,7 @@ export class StudioAudioEngine {
 
     if (!fx.noiseGate && (fx.noiseCancelStrength ?? 0) <= 2) {
       c.gateGain.gain.setTargetAtTime(1, now, 0.03);
+      c.dynHissCut.gain.setTargetAtTime(0, now, 0.03);
       this.gateOpen = 1;
       this.gateStatus = 'open';
     }
@@ -477,9 +547,49 @@ export class StudioAudioEngine {
       this.gateStatus = 'closed';
     }
 
-    const tau = target > this.gateOpen ? 0.008 : 0.09 + (1 - strength) * 0.08;
+    const tau = target > this.gateOpen ? 0.008 : 0.075 + (1 - strength) * 0.08;
     this.gateOpen = target;
     c.gateGain.gain.setTargetAtTime(target, this.ctx.currentTime, tau);
+
+    // Dynamically suppress high-frequency fan/static hiss when voice isn't strong
+    const hissDuckDb =
+      this.gateStatus === 'open'
+        ? -2.0 * strength
+        : this.gateStatus === 'closing'
+        ? -7.5 * strength
+        : -15.0 * strength;
+    c.dynHissCut.gain.setTargetAtTime(hissDuckDb, this.ctx.currentTime, 0.045);
+
+    if (this.isCalibrating) {
+      this.calibrationSamples.push(currentDb);
+    }
+  }
+
+  /** Measures quiet room ambient noise for ~2 seconds and returns ideal noise gate threshold */
+  async calibrateRoomNoise(durationMs = 2000): Promise<{
+    noiseFloorDb: number;
+    recommendedThresholdDb: number;
+  }> {
+    this.ensureContext();
+    this.calibrationSamples = [];
+    this.isCalibrating = true;
+    await new Promise((resolve) => window.setTimeout(resolve, durationMs));
+    this.isCalibrating = false;
+
+    const valid = this.calibrationSamples.filter((d) => Number.isFinite(d) && d > -95);
+    const avgFloor =
+      valid.length > 0
+        ? valid.reduce((a, b) => a + b, 0) / valid.length
+        : this.noiseFloorDb;
+    // Set gate safely above ambient floor so background hiss never opens it
+    this.noiseFloorDb = Math.max(-85, Math.min(-28, avgFloor));
+    const recommendedThresholdDb = Math.round(
+      Math.max(-55, Math.min(-24, this.noiseFloorDb + 9))
+    );
+    return {
+      noiseFloorDb: Math.round(this.noiseFloorDb),
+      recommendedThresholdDb,
+    };
   }
 
   getMicGateState(): MicGateState {
@@ -713,7 +823,12 @@ export class StudioAudioEngine {
       highPass.connect(gain);
       gain.connect(pan);
       pan.connect(analyser);
-      analyser.connect(masterNode.gain);
+      // Route extra microphones through the full Documentary vocal & noise-cancel chain!
+      if (this.micChain) {
+        analyser.connect(this.micChain.preAnalyser);
+      } else {
+        analyser.connect(masterNode.gain);
+      }
 
       this.extraMics.set(id, {
         stream,
@@ -775,7 +890,146 @@ export class StudioAudioEngine {
     return levels;
   }
 
+  getRawMicStream(): MediaStream | null {
+    return this.micStream && this.micStream.active ? this.micStream : null;
+  }
+
+  async decodeAudioBlob(blob: Blob): Promise<AudioBuffer> {
+    const ctx = this.ensureContext();
+    const arrayBuffer = await blob.arrayBuffer();
+    return ctx.decodeAudioData(arrayBuffer.slice(0));
+  }
+
+  isSamplePlaying(): boolean {
+    return this.samplePlaying;
+  }
+
+  playSampleThroughMicChain(
+    buffer: AudioBuffer,
+    loop = true,
+    onEnded?: () => void
+  ): void {
+    const ctx = this.ensureContext();
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+    this.stopSamplePlayback();
+
+    const micNode = this.channels.get('mic');
+    const chain = this.micChain;
+    if (!micNode || !chain || !this.monitorGain) return;
+
+    // Disconnect live mic bus from preAnalyser and temporarily silence extra mics
+    // so the user hears only the clean recorded sample with zero speaker feedback.
+    try {
+      micNode.gain.disconnect(chain.preAnalyser);
+    } catch {
+      // Already disconnected
+    }
+    this.savedExtraMicGains.clear();
+    const now = ctx.currentTime;
+    this.extraMics.forEach((entry, id) => {
+      this.savedExtraMicGains.set(id, entry.gain.gain.value);
+      entry.gain.gain.setTargetAtTime(0, now, 0.01);
+    });
+
+    // Ensure the post-FX vocal chain feeds the speaker/headphone monitor output
+    try {
+      micNode.analyser.disconnect(this.monitorGain);
+    } catch {
+      // Not connected
+    }
+    micNode.analyser.connect(this.monitorGain);
+    this.monitorGain.gain.setTargetAtTime(0.95, now, 0.02);
+
+    // Ensure current Voice FX profile is active on all DSP nodes
+    this.applyVoiceFx(this.voiceFx);
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = loop;
+    src.connect(chain.preAnalyser);
+
+    this.sampleSource = src;
+    this.samplePlaying = true;
+    // Reset gate opening smoothly so audition starts cleanly
+    this.lastVoiceOpenMs = performance.now();
+
+    src.onended = () => {
+      if (this.sampleSource === src) {
+        this.stopSamplePlayback();
+        onEnded?.();
+      }
+    };
+
+    src.start();
+  }
+
+  stopSamplePlayback(): void {
+    const src = this.sampleSource;
+    this.sampleSource = null;
+    const wasPlaying = this.samplePlaying;
+    this.samplePlaying = false;
+
+    if (src) {
+      src.onended = null;
+      try {
+        src.stop();
+      } catch {
+        // Already stopped
+      }
+      try {
+        src.disconnect();
+      } catch {
+        // Already disconnected
+      }
+    }
+
+    if (!wasPlaying || !this.ctx) return;
+
+    const now = this.ctx.currentTime;
+    const micNode = this.channels.get('mic');
+    const chain = this.micChain;
+
+    if (micNode && chain) {
+      try {
+        micNode.gain.connect(chain.preAnalyser);
+      } catch {
+        // Already connected
+      }
+    }
+
+    // Restore extra mic gains
+    this.savedExtraMicGains.forEach((savedGain, id) => {
+      const entry = this.extraMics.get(id);
+      if (entry) {
+        entry.gain.gain.setTargetAtTime(savedGain, now, 0.02);
+      }
+    });
+    this.savedExtraMicGains.clear();
+
+    // Restore monitor state based on user's monitoring toggle
+    if (this.monitorGain && micNode) {
+      try {
+        micNode.analyser.disconnect(this.monitorGain);
+      } catch {
+        // Not connected
+      }
+      if (this.settings.mic.monitoring && !this.settings.mic.muted) {
+        micNode.analyser.connect(this.monitorGain);
+        this.monitorGain.gain.setTargetAtTime(0.92, now, 0.02);
+      } else {
+        this.monitorGain.gain.setTargetAtTime(0, now, 0.02);
+      }
+    }
+  }
+
   dispose() {
+    if (this.gateTimerId !== null) {
+      window.clearInterval(this.gateTimerId);
+      this.gateTimerId = null;
+    }
+    this.stopSamplePlayback();
     this.disableMicrophone();
     Array.from(this.extraMics.keys()).forEach((id) => this.disableExtraMic(id));
     this.systemStreams.forEach((s) => s.disconnect());

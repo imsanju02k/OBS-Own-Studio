@@ -124,12 +124,14 @@ export interface AudioChannelSettings {
 }
 
 export type VoicePresetId =
-  | 'natural'
+  | 'documentary'
+  | 'storytelling'
   | 'podcast-pro'
   | 'isolated-voice'
   | 'deep-radio'
   | 'crisp-studio'
   | 'warm-broadcast'
+  | 'natural'
   | 'custom';
 
 export interface VoiceEnhancementSettings {
