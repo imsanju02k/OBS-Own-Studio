@@ -464,7 +464,7 @@ export function drawSource(
   registry: MediaRegistry,
   nowMs: number
 ) {
-  if (!src.visible || src.opacity <= 0) return;
+  if (!src.visible || src.opacity <= 0 || src.type === 'audio-input') return;
 
   const x = src.x * canvasW;
   const y = src.y * canvasH;

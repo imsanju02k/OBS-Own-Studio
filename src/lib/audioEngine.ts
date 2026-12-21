@@ -35,6 +35,16 @@ interface ChannelNodes {
   timeData: Float32Array<ArrayBuffer>;
 }
 
+interface ExtraMicNode {
+  stream: MediaStream;
+  source: MediaStreamAudioSourceNode;
+  gain: GainNode;
+  highPass: BiquadFilterNode;
+  pan: StereoPannerNode;
+  analyser: AnalyserNode;
+  timeData: Float32Array<ArrayBuffer>;
+}
+
 /** Generates a smooth analog-style soft-clipping curve for podcast vocal warmth */
 function makeWarmthCurve(drivePct: number): Float32Array<ArrayBuffer> {
   const samples = 1024;
@@ -56,6 +66,7 @@ export class StudioAudioEngine {
   private channels = new Map<ChannelId, ChannelNodes>();
   private micChain: MicVocalChain | null = null;
   private micStream: MediaStream | null = null;
+  private extraMics = new Map<string, ExtraMicNode>();
   private systemStreams = new Map<string, MediaStreamAudioSourceNode>();
   private mediaNodes = new Map<HTMLMediaElement, MediaElementAudioSourceNode>();
   private settings: Record<ChannelId, AudioChannelSettings>;
@@ -654,8 +665,119 @@ export class StudioAudioEngine {
     return result;
   }
 
+  async enableExtraMic(
+    id: string,
+    deviceId?: string,
+    gainVal = 1.0,
+    muted = false,
+    panVal = 0
+  ): Promise<boolean> {
+    const ctx = this.ensureContext();
+    this.disableExtraMic(id);
+    const masterNode = this.channels.get('master');
+    if (!masterNode) return false;
+
+    const strongCancel =
+      this.voiceFx.enabled && (this.voiceFx.noiseCancelStrength ?? 0) > 0;
+    const constraints: MediaStreamConstraints = {
+      audio: {
+        deviceId: deviceId ? { exact: deviceId } : undefined,
+        channelCount: 1,
+        noiseSuppression: strongCancel || (this.settings.mic.noiseSuppression ?? true),
+        echoCancellation: strongCancel || (this.settings.mic.echoCancellation ?? true),
+        autoGainControl: false,
+        sampleRate: 48000,
+      },
+      video: false,
+    };
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      const source = ctx.createMediaStreamSource(stream);
+      const highPass = ctx.createBiquadFilter();
+      highPass.type = 'highpass';
+      highPass.frequency.value = strongCancel ? 90 : 50;
+      highPass.Q.value = 0.707;
+
+      const gain = ctx.createGain();
+      gain.gain.value = muted ? 0 : gainVal;
+
+      const pan = ctx.createStereoPanner();
+      pan.pan.value = panVal;
+
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.72;
+
+      source.connect(highPass);
+      highPass.connect(gain);
+      gain.connect(pan);
+      pan.connect(analyser);
+      analyser.connect(masterNode.gain);
+
+      this.extraMics.set(id, {
+        stream,
+        source,
+        gain,
+        highPass,
+        pan,
+        analyser,
+        timeData: new Float32Array(new ArrayBuffer(analyser.fftSize * 4)),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  disableExtraMic(id: string) {
+    const entry = this.extraMics.get(id);
+    if (!entry) return;
+    try {
+      entry.source.disconnect();
+      entry.highPass.disconnect();
+      entry.gain.disconnect();
+      entry.pan.disconnect();
+      entry.analyser.disconnect();
+    } catch {
+      // ignore
+    }
+    entry.stream.getTracks().forEach((t) => t.stop());
+    this.extraMics.delete(id);
+  }
+
+  applyExtraMicSettings(id: string, gainVal: number, muted: boolean, panVal: number) {
+    const entry = this.extraMics.get(id);
+    if (!entry || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    entry.gain.gain.setTargetAtTime(muted ? 0 : gainVal, now, 0.02);
+    entry.pan.pan.setTargetAtTime(panVal, now, 0.02);
+  }
+
+  isExtraMicActive(id: string): boolean {
+    const entry = this.extraMics.get(id);
+    return Boolean(entry && entry.stream.active);
+  }
+
+  getExtraMicLevels(): Record<string, number> {
+    const levels: Record<string, number> = {};
+    if (!this.ctx || this.ctx.state !== 'running') return levels;
+    this.extraMics.forEach((entry, id) => {
+      entry.analyser.getFloatTimeDomainData(entry.timeData);
+      let sum = 0;
+      for (let i = 0; i < entry.timeData.length; i++) {
+        const s = entry.timeData[i];
+        sum += s * s;
+      }
+      const rms = Math.sqrt(sum / entry.timeData.length);
+      levels[id] = Math.min(1, rms * 3.4);
+    });
+    return levels;
+  }
+
   dispose() {
     this.disableMicrophone();
+    Array.from(this.extraMics.keys()).forEach((id) => this.disableExtraMic(id));
     this.systemStreams.forEach((s) => s.disconnect());
     this.systemStreams.clear();
     if (this.ctx) {

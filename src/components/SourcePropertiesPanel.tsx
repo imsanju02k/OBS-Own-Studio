@@ -1,4 +1,15 @@
-import { ExternalLink, MonitorPlay, RotateCcw, Unlink, Video } from 'lucide-react';
+import {
+  ExternalLink,
+  Mic,
+  MicOff,
+  MonitorPlay,
+  RefreshCw,
+  RotateCcw,
+  Unlink,
+  Video,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import type { SourceMaskShape, StudioSource } from '../types/studio';
 
 interface SourcePropertiesPanelProps {
@@ -6,6 +17,11 @@ interface SourcePropertiesPanelProps {
   aspectRatio?: '16:9' | '9:16';
   onUpdate: (id: string, patch: Partial<StudioSource>) => void;
   videoDevices: MediaDeviceInfo[];
+  audioInputs?: MediaDeviceInfo[];
+  extraMicActiveMap?: Record<string, boolean>;
+  onScanAndUnlockMics?: () => void;
+  onToggleExtraMic?: (sourceId: string, deviceId?: string) => void;
+  onSwitchExtraMicDevice?: (sourceId: string, deviceId: string) => void;
   onSwitchWebcamDevice: (sourceId: string, deviceId: string) => void;
   onRecaptureScreen: (sourceId: string) => void;
   onBindOverlayTab: (sourceId: string) => void;
@@ -29,6 +45,11 @@ export function SourcePropertiesPanel({
   aspectRatio = '16:9',
   onUpdate,
   videoDevices,
+  audioInputs = [],
+  extraMicActiveMap = {},
+  onScanAndUnlockMics,
+  onToggleExtraMic,
+  onSwitchExtraMicDevice,
   onSwitchWebcamDevice,
   onRecaptureScreen,
   onBindOverlayTab,
@@ -73,7 +94,150 @@ export function SourcePropertiesPanel({
         />
       </div>
 
-      {/* Quick Layout Presets */}
+      {/* Dedicated inspector for Audio Input (Microphone) sources */}
+      {source.type === 'audio-input' && (() => {
+        const isLive = Boolean(extraMicActiveMap[source.id]);
+        const gainVal = source.audioGain ?? 1.0;
+        const panVal = source.audioPan ?? 0;
+        const isMuted = Boolean(source.muted);
+        const dbLabel =
+          isMuted || gainVal <= 0.001
+            ? '-∞ dB'
+            : `${20 * Math.log10(gainVal) > 0 ? '+' : ''}${(20 * Math.log10(gainVal)).toFixed(1)} dB`;
+        const missingLabels = audioInputs.some((d) => !d.label);
+
+        return (
+          <div className="space-y-3 pt-1">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#D1D5DB]">
+                  Microphone Device
+                </span>
+                {onScanAndUnlockMics && (
+                  <button
+                    type="button"
+                    onClick={onScanAndUnlockMics}
+                    className="flex items-center gap-1 text-[10.5px] font-medium text-[#93C5FD] hover:text-[#BFDBFE] transition-colors whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    Scan Mics
+                  </button>
+                )}
+              </div>
+              <select
+                value={source.deviceId || ''}
+                onChange={(e) => {
+                  const devId = e.target.value;
+                  onUpdate(source.id, { deviceId: devId });
+                  onSwitchExtraMicDevice?.(source.id, devId);
+                }}
+                className="w-full h-8 px-2 text-xs bg-[#171A21] border border-[#282D3B] rounded text-[#F1F2F4] focus:outline-none focus:border-[#3B82F6]"
+              >
+                <option value="">Default Microphone</option>
+                {audioInputs.map((dev, idx) => (
+                  <option key={dev.deviceId || idx} value={dev.deviceId}>
+                    {dev.label || `Microphone ${idx + 1} (click Scan Mics)`}
+                  </option>
+                ))}
+              </select>
+              {missingLabels && (
+                <p className="text-[10.5px] text-[#9CA3AF] leading-snug">
+                  Click <strong>Scan Mics</strong> to grant permission and show all USB, headset &amp; Bluetooth mic names.
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onToggleExtraMic?.(source.id, source.deviceId)}
+                className={`flex-1 flex items-center justify-center gap-1.5 h-8 px-3 rounded text-xs font-medium transition-colors whitespace-nowrap ${
+                  isLive
+                    ? 'bg-[#16A34A]/20 text-[#4ADE80] border border-[#16A34A]/40 hover:bg-[#16A34A]/30'
+                    : 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white'
+                }`}
+              >
+                {isLive ? (
+                  <Mic className="w-3.5 h-3.5" />
+                ) : (
+                  <MicOff className="w-3.5 h-3.5" />
+                )}
+                {isLive ? 'Disconnect Mic' : 'Enable Mic'}
+              </button>
+              <button
+                type="button"
+                aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
+                onClick={() => onUpdate(source.id, { muted: !isMuted })}
+                className={`h-8 w-9 flex items-center justify-center rounded border transition-colors ${
+                  isMuted
+                    ? 'bg-[#DC2626]/20 border-[#DC2626]/40 text-[#F87171]'
+                    : 'bg-[#171A21] border-[#282D3B] text-[#CBD5E1] hover:text-white'
+                }`}
+              >
+                {isMuted ? (
+                  <VolumeX className="w-3.5 h-3.5" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+
+            <label className="block space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-[#C6CDD9]">Volume Gain</span>
+                <span className="font-mono tabular-nums text-[#93C5FD]">
+                  {dbLabel}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1.5}
+                step={0.01}
+                value={gainVal}
+                onChange={(e) =>
+                  onUpdate(source.id, {
+                    audioGain: Number(e.target.value),
+                    muted: Number(e.target.value) === 0 ? true : isMuted,
+                  })
+                }
+                className="studio-slider w-full"
+              />
+            </label>
+
+            <label className="block space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-[#C6CDD9]">Stereo Pan (L / R)</span>
+                <span className="font-mono tabular-nums text-[#E5E7EB]">
+                  {panVal === 0
+                    ? 'Center'
+                    : panVal < 0
+                    ? `L ${Math.round(Math.abs(panVal) * 100)}%`
+                    : `R ${Math.round(panVal * 100)}%`}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={-1}
+                max={1}
+                step={0.05}
+                value={panVal}
+                onChange={(e) =>
+                  onUpdate(source.id, { audioPan: Number(e.target.value) })
+                }
+                className="studio-slider w-full"
+              />
+            </label>
+
+            <p className="text-[10.5px] text-[#7D8596] leading-snug pt-1 border-t border-[#222631]">
+              This microphone mixes directly into your recording and live stream alongside the main Microphone bus.
+            </p>
+          </div>
+        );
+      })()}
+
+      {/* Quick Layout Presets (visual layers only) */}
+      {source.type !== 'audio-input' && (
       <div>
         <span className="block text-[11px] text-[#8E96A6] mb-1.5">Quick Arrange</span>
         <div className="grid grid-cols-4 gap-1">
@@ -136,6 +300,7 @@ export function SourcePropertiesPanel({
           </button>
         </div>
       </div>
+      )}
 
       {/* Browser URL Overlay: Live Recording Binding */}
       {isBrowserOverlay && (
@@ -386,7 +551,9 @@ export function SourcePropertiesPanel({
         </div>
       )}
 
-      {/* Transform Controls */}
+      {/* Transform Controls (visual layers only) */}
+      {source.type !== 'audio-input' && (
+      <>
       <div className="space-y-2.5 pt-2 border-t border-[#222631]">
         <div className="flex items-center justify-between">
           <span className="text-[11px] text-[#8E96A6]">Opacity</span>
@@ -626,6 +793,8 @@ export function SourcePropertiesPanel({
             )}
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   );

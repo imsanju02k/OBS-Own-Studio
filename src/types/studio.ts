@@ -7,6 +7,7 @@ export type FrameRate = 30 | 60;
 export type SourceType =
   | 'screen'
   | 'webcam'
+  | 'audio-input'
   | 'video'
   | 'image'
   | 'overlay'
@@ -97,6 +98,9 @@ export interface StudioSource {
   countdownTargetTs?: number;
   loopVideo?: boolean;
   muted?: boolean;
+  /** Audio Input source mixer settings */
+  audioGain?: number; // 0 to 1.5
+  audioPan?: number; // -1 to 1
 }
 
 export interface StudioScene {

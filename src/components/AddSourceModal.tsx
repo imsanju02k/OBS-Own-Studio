@@ -5,6 +5,7 @@ import {
   Globe,
   Image as ImageIcon,
   Layers,
+  Mic,
   Monitor,
   Palette,
   Radio,
@@ -37,6 +38,12 @@ const INPUT_SOURCES: Array<AddSourceChoice & { desc: string; icon: typeof Monito
     label: 'Video Capture Device',
     desc: 'Add webcam, DSLR capture card, or USB HDMI camera input.',
     icon: Camera,
+  },
+  {
+    type: 'audio-input',
+    label: 'Audio Input (Microphone)',
+    desc: 'Connect extra USB, headset, wireless, or virtual mics simultaneously.',
+    icon: Mic,
   },
   {
     type: 'video',

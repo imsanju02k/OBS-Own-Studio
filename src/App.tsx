@@ -21,6 +21,7 @@ import {
   Image as ImageIcon,
   Layers,
   Lock,
+  Mic,
   Monitor,
   Palette,
   Pause,
@@ -117,6 +118,8 @@ function SourceIcon({ type }: { type: StudioSource['type'] }) {
       return <Monitor className="w-3.5 h-3.5 text-[#93C5FD] shrink-0" />;
     case 'webcam':
       return <Camera className="w-3.5 h-3.5 text-[#A7F3D0] shrink-0" />;
+    case 'audio-input':
+      return <Mic className="w-3.5 h-3.5 text-[#60A5FA] shrink-0" />;
     case 'video':
       return <Film className="w-3.5 h-3.5 text-[#FCD34D] shrink-0" />;
     case 'image':
@@ -187,6 +190,9 @@ export default function App() {
   const [selectedMicId, setSelectedMicId] = useState('');
   const [selectedOutputId, setSelectedOutputId] = useState('');
   const [micActive, setMicActive] = useState(false);
+  const [extraMicActiveMap, setExtraMicActiveMap] = useState<
+    Record<string, boolean>
+  >({});
 
   // Modals & Clean Output
   const [showAddSource, setShowAddSource] = useState(false);
@@ -319,12 +325,13 @@ export default function App() {
     return VOICE_PRESETS.find((p) => p.id === voiceFx.preset)?.name ?? 'Podcast Pro';
   }, [voiceFx.preset]);
 
-  // Device enumeration
+  // Device enumeration (deduplicated & auto-updated on USB/Bluetooth plug-in)
   const refreshDevices = useCallback(async () => {
     if (!navigator.mediaDevices?.enumerateDevices) return;
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
-      setAudioInputs(devices.filter((d) => d.kind === 'audioinput'));
+      const rawInputs = devices.filter((d) => d.kind === 'audioinput');
+      setAudioInputs(rawInputs);
       setAudioOutputs(devices.filter((d) => d.kind === 'audiooutput'));
       setVideoDevices(devices.filter((d) => d.kind === 'videoinput'));
     } catch {
@@ -332,9 +339,63 @@ export default function App() {
     }
   }, []);
 
+  // Unlocks full microphone hardware names & detects extra USB/headset/Bluetooth mics
+  const scanAndUnlockMics = useCallback(async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      await refreshDevices();
+      return;
+    }
+    try {
+      const devicesBefore = await navigator.mediaDevices.enumerateDevices();
+      const hasBlankLabels = devicesBefore
+        .filter((d) => d.kind === 'audioinput')
+        .some((d) => !d.label);
+      if (hasBlankLabels || devicesBefore.filter((d) => d.kind === 'audioinput').length <= 1) {
+        const probe = await navigator.mediaDevices.getUserMedia({ audio: true });
+        probe.getTracks().forEach((t) => t.stop());
+      }
+      const devicesAfter = await navigator.mediaDevices.enumerateDevices();
+      const mics = devicesAfter.filter((d) => d.kind === 'audioinput');
+      setAudioInputs(mics);
+      setAudioOutputs(devicesAfter.filter((d) => d.kind === 'audiooutput'));
+      setVideoDevices(devicesAfter.filter((d) => d.kind === 'videoinput'));
+      showNotice(
+        `Detected ${mics.length} microphone input${mics.length === 1 ? '' : 's'}.`,
+        'ok'
+      );
+    } catch {
+      await refreshDevices();
+      showNotice('Allow microphone permission to list all device names.', 'warn');
+    }
+  }, [refreshDevices, showNotice]);
+
   useEffect(() => {
     void refreshDevices();
+    const md = navigator.mediaDevices;
+    if (!md?.addEventListener) return;
+    const onDeviceChange = () => {
+      void refreshDevices();
+    };
+    md.addEventListener('devicechange', onDeviceChange);
+    return () => {
+      md.removeEventListener('devicechange', onDeviceChange);
+    };
   }, [refreshDevices]);
+
+  // All unique Audio Input (extra mic) sources across scenes
+  const extraMicSources = useMemo(() => {
+    const seen = new Set<string>();
+    const list: StudioSource[] = [];
+    for (const scene of scenes) {
+      for (const src of scene.sources) {
+        if (src.type === 'audio-input' && !seen.has(src.id)) {
+          seen.add(src.id);
+          list.push(src);
+        }
+      }
+    }
+    return list;
+  }, [scenes]);
 
   // Active scene references
   const editableSceneId = studioMode ? previewSceneId : programSceneId;
@@ -647,14 +708,47 @@ export default function App() {
           if (scene.id !== editableSceneId) return scene;
           return {
             ...scene,
-            sources: scene.sources.map((s) =>
-              s.id === sourceId ? { ...s, ...patch } : s
-            ),
+            sources: scene.sources.map((s) => {
+              if (s.id !== sourceId) return s;
+              const next = { ...s, ...patch };
+              if (next.type === 'audio-input') {
+                audioEngineRef.current?.applyExtraMicSettings(
+                  next.id,
+                  next.audioGain ?? 1.0,
+                  Boolean(next.muted),
+                  next.audioPan ?? 0
+                );
+              }
+              return next;
+            }),
           };
         })
       );
     },
     [editableSceneId]
+  );
+
+  // Updates an Audio Input source regardless of which scene is active (used by Audio Mixer)
+  const updateExtraMicSource = useCallback(
+    (sourceId: string, patch: Partial<StudioSource>) => {
+      setScenes((prev) =>
+        prev.map((scene) => ({
+          ...scene,
+          sources: scene.sources.map((s) => {
+            if (s.id !== sourceId) return s;
+            const next = { ...s, ...patch };
+            audioEngineRef.current?.applyExtraMicSettings(
+              next.id,
+              next.audioGain ?? 1.0,
+              Boolean(next.muted),
+              next.audioPan ?? 0
+            );
+            return next;
+          }),
+        }))
+      );
+    },
+    []
   );
 
   const appendSourceToEditable = useCallback(
@@ -679,6 +773,13 @@ export default function App() {
       activeStreamsRef.current.delete(sourceId);
     }
     audioEngineRef.current?.detachSystemStream(sourceId);
+    audioEngineRef.current?.disableExtraMic(sourceId);
+    setExtraMicActiveMap((prev) => {
+      if (!(sourceId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[sourceId];
+      return copy;
+    });
     mediaRegistryRef.current.videos.delete(sourceId);
 
     setScenes((prev) =>
@@ -838,6 +939,33 @@ export default function App() {
     }
   };
 
+  const addAudioInputSource = useCallback(() => {
+    const nextNum = extraMicSources.length + 2;
+    const newId = `src-audio-${Date.now()}`;
+    appendSourceToEditable({
+      id: newId,
+      name: `Mic Input ${nextNum}`,
+      type: 'audio-input',
+      x: 0,
+      y: 0,
+      width: 0.2,
+      height: 0.1,
+      visible: true,
+      locked: false,
+      opacity: 1,
+      borderRadius: 0,
+      mirror: false,
+      shadow: false,
+      fit: 'contain',
+      deviceId: '',
+      audioGain: 1.0,
+      audioPan: 0,
+      muted: false,
+    });
+    void scanAndUnlockMics();
+    showNotice('Audio input added — pick your microphone in Source Properties.', 'info');
+  }, [appendSourceToEditable, extraMicSources.length, scanAndUnlockMics, showNotice]);
+
   // Handle Add Source choice from modal
   const handleAddSourceChoice = (choice: AddSourceChoice) => {
     if (choice.type === 'screen') {
@@ -846,6 +974,10 @@ export default function App() {
     }
     if (choice.type === 'webcam') {
       void captureWebcamIntoSource();
+      return;
+    }
+    if (choice.type === 'audio-input') {
+      addAudioInputSource();
       return;
     }
     if (choice.type === 'image' || choice.type === 'video') {
@@ -1203,6 +1335,46 @@ export default function App() {
       const ok = await audioEngineRef.current?.enableMicrophone(id || undefined);
       setMicActive(Boolean(ok));
     }
+  };
+
+  const toggleExtraMic = async (sourceId: string, deviceId?: string) => {
+    const engine = audioEngineRef.current;
+    if (!engine) return;
+    if (extraMicActiveMap[sourceId]) {
+      engine.disableExtraMic(sourceId);
+      setExtraMicActiveMap((prev) => ({ ...prev, [sourceId]: false }));
+      showNotice('Microphone source disconnected.', 'info');
+      return;
+    }
+    const src = extraMicSources.find((s) => s.id === sourceId);
+    const ok = await engine.enableExtraMic(
+      sourceId,
+      deviceId || src?.deviceId || undefined,
+      src?.audioGain ?? 1.0,
+      Boolean(src?.muted),
+      src?.audioPan ?? 0
+    );
+    setExtraMicActiveMap((prev) => ({ ...prev, [sourceId]: ok }));
+    if (ok) {
+      void refreshDevices();
+      showNotice(`${src?.name || 'Microphone'} is live in mixer.`, 'ok');
+    } else {
+      showNotice('Could not open that microphone. Try clicking Scan Mics.', 'warn');
+    }
+  };
+
+  const handleSwitchExtraMicDevice = async (sourceId: string, deviceId: string) => {
+    if (!extraMicActiveMap[sourceId]) return;
+    const src = extraMicSources.find((s) => s.id === sourceId);
+    const ok = await audioEngineRef.current?.enableExtraMic(
+      sourceId,
+      deviceId || undefined,
+      src?.audioGain ?? 1.0,
+      Boolean(src?.muted),
+      src?.audioPan ?? 0
+    );
+    setExtraMicActiveMap((prev) => ({ ...prev, [sourceId]: Boolean(ok) }));
+    if (ok) void refreshDevices();
   };
 
   const handleSelectOutputId = async (id: string) => {
@@ -2443,6 +2615,12 @@ export default function App() {
                               Bound
                             </span>
                           )}
+                        {src.type === 'audio-input' &&
+                          extraMicActiveMap[src.id] && (
+                            <span className="text-[10px] font-medium text-[#4ADE80] shrink-0">
+                              Live
+                            </span>
+                          )}
                       </div>
                       <div className="flex items-center gap-0.5 shrink-0">
                         <button
@@ -2527,6 +2705,15 @@ export default function App() {
                 aspectRatio={outputSettings.aspectRatio}
                 onUpdate={updateSource}
                 videoDevices={videoDevices}
+                audioInputs={audioInputs}
+                extraMicActiveMap={extraMicActiveMap}
+                onScanAndUnlockMics={() => void scanAndUnlockMics()}
+                onToggleExtraMic={(srcId, devId) =>
+                  void toggleExtraMic(srcId, devId)
+                }
+                onSwitchExtraMicDevice={(srcId, devId) =>
+                  void handleSwitchExtraMicDevice(srcId, devId)
+                }
                 onSwitchWebcamDevice={(srcId, devId) =>
                   void captureWebcamIntoSource(srcId, devId)
                 }
@@ -2555,6 +2742,14 @@ export default function App() {
               onSelectMicId={(id) => void handleSelectMicId(id)}
               onSelectOutputId={(id) => void handleSelectOutputId(id)}
               onRefreshDevices={() => void refreshDevices()}
+              onScanAndUnlockMics={() => void scanAndUnlockMics()}
+              extraMicSources={extraMicSources}
+              extraMicActiveMap={extraMicActiveMap}
+              onToggleExtraMic={(srcId, devId) =>
+                void toggleExtraMic(srcId, devId)
+              }
+              onUpdateExtraMicSource={updateExtraMicSource}
+              onAddMicSource={addAudioInputSource}
               voiceFxEnabled={voiceFx.enabled}
               voiceFxPresetLabel={voiceFxPresetLabel}
               voiceOnlyActive={voiceFx.enabled && Boolean(voiceFx.muteOtherAudioWhileMic)}

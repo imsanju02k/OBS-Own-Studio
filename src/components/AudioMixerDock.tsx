@@ -4,12 +4,14 @@ import {
   Headphones,
   Mic,
   MicOff,
+  Plus,
+  RefreshCw,
   SlidersHorizontal,
   Volume2,
   VolumeX,
   Bell,
 } from 'lucide-react';
-import type { AudioChannelSettings } from '../types/studio';
+import type { AudioChannelSettings, StudioSource } from '../types/studio';
 import type { StudioAudioEngine } from '../lib/audioEngine';
 
 interface AudioMixerDockProps {
@@ -28,6 +30,12 @@ interface AudioMixerDockProps {
   onSelectMicId: (id: string) => void;
   onSelectOutputId: (id: string) => void;
   onRefreshDevices: () => void;
+  onScanAndUnlockMics: () => void;
+  extraMicSources?: StudioSource[];
+  extraMicActiveMap?: Record<string, boolean>;
+  onToggleExtraMic?: (id: string, deviceId?: string) => void;
+  onUpdateExtraMicSource?: (id: string, patch: Partial<StudioSource>) => void;
+  onAddMicSource?: () => void;
   voiceFxEnabled: boolean;
   voiceFxPresetLabel: string;
   voiceOnlyActive?: boolean;
@@ -61,6 +69,12 @@ export function AudioMixerDock({
   onSelectMicId,
   onSelectOutputId,
   onRefreshDevices,
+  onScanAndUnlockMics,
+  extraMicSources = [],
+  extraMicActiveMap = {},
+  onToggleExtraMic,
+  onUpdateExtraMicSource,
+  onAddMicSource,
   voiceFxEnabled,
   voiceFxPresetLabel,
   voiceOnlyActive = false,
@@ -81,11 +95,20 @@ export function AudioMixerDock({
         const pct = channels[id].muted ? 0 : Math.min(100, Math.round(levels[id] * 100));
         el.style.transform = `scaleX(${pct / 100})`;
       }
+      const extraLevels = audioEngine.getExtraMicLevels();
+      for (const src of extraMicSources) {
+        const el = meterRefs.current[src.id];
+        if (!el) continue;
+        const pct = src.muted
+          ? 0
+          : Math.min(100, Math.round((extraLevels[src.id] ?? 0) * 100));
+        el.style.transform = `scaleX(${pct / 100})`;
+      }
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [audioEngine, channels]);
+  }, [audioEngine, channels, extraMicSources]);
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -141,10 +164,35 @@ export function AudioMixerDock({
 
       {showDsp && (
         <div className="px-3 py-2.5 border-b border-[#232732] bg-[#0F1116] space-y-2.5 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-[#8E96A6]">
+              {audioInputs.length} mic{audioInputs.length === 1 ? '' : 's'} detected
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onScanAndUnlockMics}
+                className="flex items-center gap-1 h-6 px-2 text-[10.5px] font-medium bg-[#1B2230] hover:bg-[#242E42] text-[#93C5FD] border border-[#2C374F] rounded transition-colors whitespace-nowrap"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Scan Mics
+              </button>
+              {onAddMicSource && (
+                <button
+                  type="button"
+                  onClick={onAddMicSource}
+                  className="flex items-center gap-1 h-6 px-2 text-[10.5px] font-medium bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded transition-colors whitespace-nowrap"
+                >
+                  <Plus className="w-3 h-3" />
+                  Add Mic
+                </button>
+              )}
+            </div>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <label className="block">
               <span className="block text-[11px] text-[#8E96A6] mb-1">
-                Microphone Input
+                Primary Microphone
               </span>
               <select
                 value={selectedMicId}
@@ -154,7 +202,7 @@ export function AudioMixerDock({
                 <option value="">Default Microphone</option>
                 {audioInputs.map((dev, idx) => (
                   <option key={dev.deviceId || idx} value={dev.deviceId}>
-                    {dev.label || `Microphone ${idx + 1}`}
+                    {dev.label || `Microphone ${idx + 1} (click Scan Mics)`}
                   </option>
                 ))}
               </select>
@@ -354,6 +402,96 @@ export function AudioMixerDock({
                   </button>
                 </div>
               )}
+            </div>
+          );
+        })}
+
+        {/* Additional Audio Input (Microphone) Sources */}
+        {extraMicSources.map((src) => {
+          const isLive = Boolean(extraMicActiveMap[src.id]);
+          const gainVal = src.audioGain ?? 1.0;
+          const isMuted = Boolean(src.muted);
+          return (
+            <div key={src.id} className="px-3 py-2 space-y-1.5 bg-[#0F1218]/60">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-xs font-medium text-[#D6DAE2] truncate">
+                    {src.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onToggleExtraMic?.(src.id, src.deviceId)}
+                    className={`flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                      isLive
+                        ? 'bg-[#16A34A]/20 text-[#4ADE80]'
+                        : 'bg-[#232732] text-[#A4ACB9] hover:text-white'
+                    }`}
+                  >
+                    {isLive ? (
+                      <Mic className="w-3 h-3" />
+                    ) : (
+                      <MicOff className="w-3 h-3" />
+                    )}
+                    {isLive ? 'Live' : 'Enable'}
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-[11px] font-mono tabular-nums text-[#8F97A7] w-14 text-right">
+                    {gainToDbLabel(gainVal, isMuted)}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={isMuted ? `Unmute ${src.name}` : `Mute ${src.name}`}
+                    onClick={() =>
+                      onUpdateExtraMicSource?.(src.id, { muted: !isMuted })
+                    }
+                    className={`p-1 rounded transition-colors ${
+                      isMuted
+                        ? 'bg-[#DC2626]/20 text-[#F87171]'
+                        : 'text-[#A4ACB9] hover:text-white hover:bg-[#232732]'
+                    }`}
+                  >
+                    {isMuted ? (
+                      <VolumeX className="w-3.5 h-3.5" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="relative h-1.5 bg-[#1B1F27] rounded-sm overflow-hidden">
+                <div
+                  ref={(el) => {
+                    meterRefs.current[src.id] = el;
+                  }}
+                  style={{
+                    transform: 'scaleX(0)',
+                    transformOrigin: 'left center',
+                    background:
+                      'linear-gradient(90deg, #16A34A 0%, #22C55E 62%, #D97706 84%, #DC2626 100%)',
+                  }}
+                  className="w-full h-full will-change-transform"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min={0}
+                  max={1.5}
+                  step={0.01}
+                  value={gainVal}
+                  aria-label={`${src.name} gain`}
+                  onChange={(e) =>
+                    onUpdateExtraMicSource?.(src.id, {
+                      audioGain: Number(e.target.value),
+                      muted: Number(e.target.value) === 0 ? true : isMuted,
+                    })
+                  }
+                  className="studio-slider flex-1"
+                />
+              </div>
             </div>
           );
         })}
