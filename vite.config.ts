@@ -22,6 +22,8 @@ export default defineConfig(() => {
           theme_color: '#0B0C0F',
           background_color: '#0B0C0F',
           display: 'standalone',
+          orientation: 'any',
+          categories: ['multimedia', 'video', 'productivity'],
           start_url: './',
           scope: './',
           icons: [

@@ -30,6 +30,7 @@ import {
   Plus,
   Radio,
   Settings,
+  SlidersHorizontal,
   Square,
   Trash2,
   Type,
@@ -204,6 +205,9 @@ export default function App() {
   const [showVoiceStudio, setShowVoiceStudio] = useState(false);
   const [cleanOutputMode, setCleanOutputMode] = useState(false);
   const [pipActive, setPipActive] = useState(false);
+  const [mobileDockTab, setMobileDockTab] = useState<
+    'scenes' | 'sources' | 'properties' | 'audio' | 'transitions'
+  >('scenes');
 
   // Recording state
   const [isRecording, setIsRecording] = useState(false);
@@ -2149,7 +2153,7 @@ export default function App() {
     outputSettings.aspectRatio === '9:16' ? 'aspect-[9/16]' : 'aspect-video';
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#0B0C0F] text-[#F1F2F4]">
+    <div className="h-[100dvh] w-full overflow-hidden flex flex-col bg-[#0B0C0F] text-[#F1F2F4] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
       {/* Hidden file picker for image / video imports */}
       <input
         ref={fileInputRef}
@@ -2174,11 +2178,12 @@ export default function App() {
 
       {/* Top Bar */}
       {!cleanOutputMode && (
-        <header className="h-12 px-4 border-b border-[#20242E] bg-[#0F1116] flex items-center justify-between gap-4 shrink-0">
+        <header className="h-12 px-2.5 sm:px-4 border-b border-[#20242E] bg-[#0F1116] flex items-center justify-between gap-2 sm:gap-4 shrink-0 overflow-hidden">
           {/* Brand + Quick Canvas Format */}
-          <div className="flex items-center gap-4 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-4 min-w-0 shrink">
             <h1 className="font-display text-sm font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-              AirStage Studio
+              <span className="sm:hidden">AirStage</span>
+              <span className="hidden sm:inline">AirStage Studio</span>
             </h1>
 
             <div className="hidden sm:flex items-center gap-1 p-0.5 bg-[#171B24] border border-[#242936] rounded">
@@ -2235,11 +2240,13 @@ export default function App() {
           </div>
 
           {/* Primary Broadcast Actions */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setStudioMode((v) => !v)}
-              className={`flex items-center gap-1.5 h-8 px-2.5 rounded text-xs font-medium transition-colors whitespace-nowrap ${
+              title="Toggle Studio Mode (Preview / Program)"
+              aria-label="Toggle Studio Mode"
+              className={`hidden sm:flex items-center gap-1.5 h-8 px-2.5 rounded text-xs font-medium transition-colors whitespace-nowrap ${
                 studioMode
                   ? 'bg-[#2563EB]/20 text-[#93C5FD] border border-[#3B82F6]/40'
                   : 'bg-[#171B24] hover:bg-[#212633] text-[#C6CDD9] border border-[#242936]'
@@ -2252,7 +2259,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowVirtualCam(true)}
-              className="flex items-center gap-1.5 h-8 px-2.5 rounded text-xs font-medium bg-[#171B24] hover:bg-[#212633] text-[#C6CDD9] border border-[#242936] transition-colors whitespace-nowrap"
+              title="Virtual Camera & Clean Output"
+              aria-label="Virtual Camera"
+              className="hidden md:flex items-center gap-1.5 h-8 px-2.5 rounded text-xs font-medium bg-[#171B24] hover:bg-[#212633] text-[#C6CDD9] border border-[#242936] transition-colors whitespace-nowrap"
             >
               <Camera className="w-3.5 h-3.5" />
               <span className="hidden lg:inline">Virtual Cam</span>
@@ -2264,7 +2273,9 @@ export default function App() {
                 setStreamModalTab('destinations');
                 setStreamModalOpen(true);
               }}
-              className="flex items-center gap-1.5 h-8 px-2.5 rounded text-xs font-medium bg-[#171B24] hover:bg-[#212633] text-[#C6CDD9] border border-[#242936] transition-colors whitespace-nowrap"
+              title="Output, Stream & Recordings"
+              aria-label="Output settings"
+              className="flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded text-xs font-medium bg-[#171B24] hover:bg-[#212633] text-[#C6CDD9] border border-[#242936] transition-colors whitespace-nowrap"
             >
               <Settings className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Output</span>
@@ -2272,7 +2283,7 @@ export default function App() {
 
             <PWAInstallButton />
 
-            <div className="w-px h-5 bg-[#262B38] mx-0.5" />
+            <div className="hidden sm:block w-px h-5 bg-[#262B38] mx-0.5" />
 
             {isRecording && (
               <button
@@ -2292,7 +2303,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleRecordClick}
-              className={`flex items-center gap-1.5 h-8 px-3 rounded text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`flex items-center gap-1 sm:gap-1.5 h-8 px-2.5 sm:px-3 rounded text-xs font-semibold transition-colors whitespace-nowrap ${
                 isRecording
                   ? 'bg-[#DC2626] hover:bg-[#B91C1C] text-white'
                   : 'bg-[#1D2330] hover:bg-[#262E3F] text-white border border-[#2F374A]'
@@ -2308,7 +2319,10 @@ export default function App() {
                   {formatTimecode(recordSeconds)}
                 </span>
               ) : (
-                'Record'
+                <>
+                  <span className="sm:hidden">Rec</span>
+                  <span className="hidden sm:inline">Record</span>
+                </>
               )}
             </button>
 
@@ -2321,7 +2335,7 @@ export default function App() {
                   void startLiveStream();
                 }
               }}
-              className={`flex items-center gap-1.5 h-8 px-3.5 rounded text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`flex items-center gap-1 sm:gap-1.5 h-8 px-2.5 sm:px-3.5 rounded text-xs font-semibold transition-colors whitespace-nowrap ${
                 isLive
                   ? 'bg-[#DC2626] hover:bg-[#B91C1C] text-white'
                   : 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white'
@@ -2333,7 +2347,10 @@ export default function App() {
                   Live {formatTimecode(streamSeconds)}
                 </span>
               ) : (
-                'Go Live'
+                <>
+                  <span className="sm:hidden">Live</span>
+                  <span className="hidden sm:inline">Go Live</span>
+                </>
               )}
             </button>
           </div>
@@ -2385,19 +2402,19 @@ export default function App() {
         )}
 
         {studioMode && !cleanOutputMode ? (
-          <div className="w-full h-full grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-3 items-center">
+          <div className="w-full h-full flex flex-col md:flex-row gap-2.5 lg:gap-3 items-center justify-center min-h-0">
             {/* Preview Monitor */}
-            <div className="h-full min-h-0 flex flex-col items-center justify-center gap-1.5">
+            <div className="flex-1 w-full h-full min-h-0 min-w-0 flex flex-col items-center justify-center gap-1">
               <div className="w-full flex items-center justify-between px-1 max-w-full">
-                <span className="text-[11px] font-semibold text-[#4ADE80]">
+                <span className="text-[11px] font-semibold text-[#4ADE80] truncate">
                   Preview · {editableScene?.name}
                 </span>
-                <span className="text-[11px] font-mono tabular-nums text-[#7D8596]">
+                <span className="hidden sm:inline text-[11px] font-mono tabular-nums text-[#7D8596] shrink-0">
                   Drag layers to edit
                 </span>
               </div>
               <div
-                className={`relative ${activeAspectClass} max-h-[calc(100%-24px)] max-w-full w-auto h-full bg-black border border-[#2A332E] rounded overflow-hidden shadow-lg`}
+                className={`relative ${activeAspectClass} max-h-[calc(100%-22px)] max-w-full w-auto h-auto bg-black border border-[#2A332E] rounded overflow-hidden shadow-lg`}
               >
                 <canvas
                   ref={previewCanvasRef}
@@ -2412,33 +2429,33 @@ export default function App() {
             </div>
 
             {/* Center Transition Column */}
-            <div className="flex flex-col items-center justify-center gap-2 px-1">
+            <div className="flex md:flex-col items-center justify-center gap-2 px-1 shrink-0">
               <button
                 type="button"
                 onClick={handleTransitionPreviewToProgram}
-                className="flex flex-col items-center gap-1.5 px-3 py-3 bg-[#2563EB] hover:bg-[#1D4ED8] rounded text-[11px] font-semibold text-white transition-colors whitespace-nowrap"
+                className="flex md:flex-col items-center gap-1.5 px-3 py-2 md:py-3 bg-[#2563EB] hover:bg-[#1D4ED8] rounded text-[11px] font-semibold text-white transition-colors whitespace-nowrap"
               >
                 <ArrowRightLeft className="w-4 h-4" />
                 <span>Transition</span>
               </button>
-              <span className="text-[10px] font-mono text-[#7D8596]">
+              <span className="text-[10px] font-mono text-[#7D8596] whitespace-nowrap">
                 {transition.type} · {transition.durationMs}ms
               </span>
             </div>
 
             {/* Program Monitor */}
-            <div className="h-full min-h-0 flex flex-col items-center justify-center gap-1.5">
+            <div className="flex-1 w-full h-full min-h-0 min-w-0 flex flex-col items-center justify-center gap-1">
               <div className="w-full flex items-center justify-between px-1">
-                <span className="text-[11px] font-semibold text-[#F87171]">
+                <span className="text-[11px] font-semibold text-[#F87171] truncate">
                   Program · {programScene?.name}
                 </span>
-                <span className="text-[11px] font-mono tabular-nums text-[#7D8596]">
+                <span className="text-[11px] font-mono tabular-nums text-[#7D8596] shrink-0">
                   {dims.label}
                 </span>
               </div>
               <div
                 ref={stageWrapperRef}
-                className={`relative ${activeAspectClass} max-h-[calc(100%-24px)] max-w-full w-auto h-full bg-black border border-[#3B2629] rounded overflow-hidden shadow-lg`}
+                className={`relative ${activeAspectClass} max-h-[calc(100%-22px)] max-w-full w-auto h-auto bg-black border border-[#3B2629] rounded overflow-hidden shadow-lg`}
               >
                 <canvas
                   ref={programCanvasRef}
@@ -2453,13 +2470,9 @@ export default function App() {
             ref={stageWrapperRef}
             className={`relative ${activeAspectClass} ${
               cleanOutputMode
-                ? 'max-h-screen max-w-screen'
+                ? 'max-h-[100dvh] max-w-full'
                 : 'max-h-full max-w-full border border-[#232732] rounded shadow-2xl'
-            } bg-black overflow-hidden`}
-            style={{
-              height: outputSettings.aspectRatio === '9:16' ? '100%' : undefined,
-              width: outputSettings.aspectRatio === '16:9' ? 'auto' : undefined,
-            }}
+            } bg-black overflow-hidden w-auto h-auto`}
           >
             <canvas
               ref={programCanvasRef}
@@ -2476,11 +2489,51 @@ export default function App() {
         )}
       </main>
 
-      {/* Lower Broadcast Dock Grid */}
+      {/* Lower Broadcast Dock — Touch-tabbed on Phone & Tablet, 5-column desk on Mac/Desktop */}
       {!cleanOutputMode && (
-        <section className="h-[268px] lg:h-[278px] shrink-0 border-t border-[#20242E] bg-[#111318] grid grid-cols-2 lg:grid-cols-[190px_220px_245px_minmax(250px,1fr)_210px] divide-x divide-[#20242E] overflow-x-auto">
+        <section className="shrink-0 border-t border-[#20242E] bg-[#111318] flex flex-col h-[38dvh] min-h-[230px] max-h-[340px] sm:h-[268px] lg:h-[278px] lg:grid lg:grid-cols-[185px_215px_235px_minmax(250px,1fr)_200px] xl:grid-cols-[195px_225px_250px_minmax(280px,1fr)_215px] lg:divide-x lg:divide-[#20242E] overflow-hidden">
+          {/* Phone & Tablet Dock Tab Strip */}
+          <div
+            role="tablist"
+            aria-label="Studio workspace panels"
+            className="flex lg:hidden items-stretch border-b border-[#20242E] bg-[#0D0F14] shrink-0 overflow-x-auto"
+          >
+            {(
+              [
+                { id: 'scenes', label: 'Scenes', icon: Layers },
+                { id: 'sources', label: 'Sources', icon: Monitor },
+                { id: 'properties', label: 'Props', icon: SlidersHorizontal },
+                { id: 'audio', label: 'Audio', icon: Mic },
+                { id: 'transitions', label: 'FX', icon: ArrowRightLeft },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => {
+              const active = mobileDockTab === id;
+              return (
+                <button
+                  key={id}
+                  role="tab"
+                  aria-selected={active}
+                  type="button"
+                  onClick={() => setMobileDockTab(id)}
+                  className={`flex-1 min-w-[64px] h-11 flex items-center justify-center gap-1.5 px-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap ${
+                    active
+                      ? 'border-[#3B82F6] text-white bg-[#141822]'
+                      : 'border-transparent text-[#8E96A6] hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
           {/* 1. Scenes Dock */}
-          <div className="flex flex-col min-h-0 min-w-[170px]">
+          <div
+            className={`${
+              mobileDockTab === 'scenes' ? 'flex' : 'hidden'
+            } lg:flex flex-col flex-1 min-h-0 min-w-0`}
+          >
             <div className="flex items-center justify-between px-3 py-2 border-b border-[#232732] shrink-0">
               <h3 className="text-xs font-semibold text-[#E5E7EB]">Scenes</h3>
               <button
@@ -2527,7 +2580,11 @@ export default function App() {
                           <Layers className="w-3 h-3 shrink-0 opacity-70" />
                           <span className="text-xs truncate">{scene.name}</span>
                         </div>
-                        <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                        <div
+                          className={`${
+                            isProg ? 'flex' : 'hidden group-hover:flex'
+                          } lg:hidden lg:group-hover:flex items-center gap-0.5 shrink-0`}
+                        >
                           <button
                             type="button"
                             title="Rename scene"
@@ -2572,7 +2629,11 @@ export default function App() {
           </div>
 
           {/* 2. Sources Dock */}
-          <div className="flex flex-col min-h-0 min-w-[200px]">
+          <div
+            className={`${
+              mobileDockTab === 'sources' ? 'flex' : 'hidden'
+            } lg:flex flex-col flex-1 min-h-0 min-w-0`}
+          >
             <div className="flex items-center justify-between px-3 py-2 border-b border-[#232732] shrink-0">
               <h3 className="text-xs font-semibold text-[#E5E7EB]">Sources</h3>
               <button
@@ -2693,7 +2754,11 @@ export default function App() {
           </div>
 
           {/* 3. Source Properties Inspector */}
-          <div className="flex flex-col min-h-0 min-w-[220px]">
+          <div
+            className={`${
+              mobileDockTab === 'properties' ? 'flex' : 'hidden'
+            } lg:flex flex-col flex-1 min-h-0 min-w-0`}
+          >
             <div className="flex items-center justify-between px-3 py-2 border-b border-[#232732] shrink-0">
               <h3 className="text-xs font-semibold text-[#E5E7EB]">
                 Source Properties
@@ -2728,7 +2793,11 @@ export default function App() {
           </div>
 
           {/* 4. Audio Mixer */}
-          <div className="flex flex-col min-h-0 min-w-[240px]">
+          <div
+            className={`${
+              mobileDockTab === 'audio' ? 'flex' : 'hidden'
+            } lg:flex flex-col flex-1 min-h-0 min-w-0`}
+          >
             <AudioMixerDock
               audioEngine={audioEngineRef.current}
               channels={audioChannels}
@@ -2761,7 +2830,11 @@ export default function App() {
           </div>
 
           {/* 5. Transitions */}
-          <div className="flex flex-col min-h-0 min-w-[190px]">
+          <div
+            className={`${
+              mobileDockTab === 'transitions' ? 'flex' : 'hidden'
+            } lg:flex flex-col flex-1 min-h-0 min-w-0`}
+          >
             <TransitionPanel
               config={transition}
               onChange={(patch) =>
@@ -2774,18 +2847,19 @@ export default function App() {
         </section>
       )}
 
-      {/* Minimal Footer with real output metrics */}
+      {/* Minimal Footer with real output metrics & mobile quick aspect ratio */}
       {!cleanOutputMode && (
-        <footer className="h-7 px-4 border-t border-[#1D2029] bg-[#0D0F13] flex items-center justify-between text-[11px] text-[#8E96A6] shrink-0">
-          <div className="flex items-center gap-3 font-mono tabular-nums min-w-0 truncate">
+        <footer className="h-9 sm:h-7 px-3 sm:px-4 border-t border-[#1D2029] bg-[#0D0F13] flex items-center justify-between gap-2 text-[11px] text-[#8E96A6] shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 font-mono tabular-nums min-w-0 truncate">
             <span>{dims.label}</span>
-            <span aria-hidden="true">·</span>
-            <span>{measuredFps} FPS</span>
+            <span aria-hidden="true" className="hidden sm:inline">·</span>
+            <span className="hidden sm:inline">{measuredFps} FPS</span>
             {isRecording && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="text-[#FCA5A5]">
-                  REC {formatTimecode(recordSeconds)} ({formatBytes(recordBytes)})
+                  REC {formatTimecode(recordSeconds)}
+                  <span className="hidden sm:inline"> ({formatBytes(recordBytes)})</span>
                 </span>
               </>
             )}
@@ -2798,7 +2872,19 @@ export default function App() {
               </>
             )}
           </div>
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                setOutputSettings((prev) => ({
+                  ...prev,
+                  aspectRatio: prev.aspectRatio === '16:9' ? '9:16' : '16:9',
+                }))
+              }
+              className="sm:hidden px-2 py-0.5 font-mono tabular-nums text-[11px] bg-[#171B24] border border-[#242936] rounded text-[#CBD5E1] whitespace-nowrap"
+            >
+              {outputSettings.aspectRatio}
+            </button>
             <button
               type="button"
               onClick={() => {
