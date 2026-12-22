@@ -105,6 +105,11 @@ export interface StudioSource {
   /** Studio Backdrop & Animated Sticker identifiers */
   backdropId?: string;
   stickerId?: string;
+  /** Font style & quote overrides (English + Kannada) */
+  fontFamily?: string;
+  quoteText?: string;
+  quoteAuthor?: string;
+  quoteColor?: string;
   /** Single-camera studio lighting, AI background replacement & virtual PTZ angles */
   cameraSettings?: CameraLightingSettings;
 }
@@ -145,6 +150,51 @@ export interface CameraLightingSettings {
   angle: CameraAngleId;
   autoDirector: boolean;
   autoDirectorSec: 6 | 10 | 15;
+}
+
+export type CaptionLanguage = 'en-IN' | 'en-US' | 'kn-IN';
+
+export type CaptionStylePresetId =
+  | 'broadcast-box'
+  | 'yellow-cinema'
+  | 'neon-pill'
+  | 'kannada-clean'
+  | 'minimal-shadow'
+  | 'creator-bold'
+  | 'crimson-live'
+  | 'editorial-serif';
+
+export interface CaptionCorrectionRule {
+  id: string;
+  from: string;
+  to: string;
+  enabled: boolean;
+}
+
+export interface CaptionSettings {
+  enabled: boolean;
+  language: CaptionLanguage;
+  stylePreset: CaptionStylePresetId;
+  fontFamily: string;
+  fontSize: number; // px at 1080p baseline
+  textColor: string;
+  highlightColor: string;
+  bgColor: string;
+  bgOpacity: number; // 0..1
+  position: 'bottom' | 'lower-middle' | 'top';
+  maxLines: 1 | 2 | 3;
+  uppercase: boolean;
+  showOnCanvas: boolean;
+  autoCorrectEnabled: boolean;
+  correctionRules: CaptionCorrectionRule[];
+}
+
+export interface CaptionSegment {
+  id: string;
+  text: string;
+  rawText: string;
+  language: CaptionLanguage;
+  createdAt: number;
 }
 
 export interface StudioScene {

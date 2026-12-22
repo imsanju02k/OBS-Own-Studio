@@ -27,6 +27,7 @@ import {
 } from '../lib/cameraPresets';
 import { STUDIO_BACKDROPS } from '../lib/studioAssets';
 import { webcamSegmenter } from '../lib/webcamSegmenter';
+import type { QuoteStyleConfig } from '../lib/studioFonts';
 
 interface CameraControlModalProps {
   open: boolean;
@@ -36,6 +37,7 @@ interface CameraControlModalProps {
   videoTrack: MediaStreamTrack | null;
   videoDevices: MediaDeviceInfo[];
   channelName: string;
+  quoteStyle?: QuoteStyleConfig;
   onSwitchCameraDevice: (sourceId: string, deviceId: string) => void;
   onUpdateCameraSettings: (sourceId: string, patch: Partial<CameraLightingSettings>) => void;
   onAddWebcamSource: () => void;
@@ -49,6 +51,7 @@ export function CameraControlModal({
   videoTrack,
   videoDevices,
   channelName,
+  quoteStyle,
   onSwitchCameraDevice,
   onUpdateCameraSettings,
   onAddWebcamSource,
@@ -108,7 +111,8 @@ export function CameraControlModal({
                   cam,
                   now,
                   channelName,
-                  Boolean(webcamSource.mirror)
+                  Boolean(webcamSource.mirror),
+                  quoteStyle
                 )
               : null;
 
@@ -185,7 +189,7 @@ export function CameraControlModal({
     };
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [open, webcamSource, videoElement, cam, channelName]);
+  }, [open, webcamSource, videoElement, cam, channelName, quoteStyle]);
 
   if (!open) return null;
 
@@ -220,7 +224,7 @@ export function CameraControlModal({
     await applyHardwareCameraControl(videoTrack, key, val);
   };
 
-  const quickBackdrops = STUDIO_BACKDROPS.slice(0, 8);
+  const quickBackdrops = STUDIO_BACKDROPS;
 
   return (
     <div
@@ -521,7 +525,7 @@ export function CameraControlModal({
               )}
 
               {cam.bgMode === 'studio' && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 max-h-[196px] overflow-y-auto studio-scroll pr-1">
                   {quickBackdrops.map((b) => {
                     const selected = cam.bgBackdropId === b.id;
                     return (

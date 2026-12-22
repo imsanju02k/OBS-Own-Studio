@@ -33,6 +33,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  Subtitles,
   Trash2,
   Type,
   Unlock,
@@ -42,6 +43,8 @@ import {
   getCanvasDimensions,
   type AspectRatio,
   type AudioChannelSettings,
+  type CaptionSegment,
+  type CaptionSettings,
   type FrameRate,
   type OutputSettings,
   type RecordingEntry,
@@ -69,6 +72,7 @@ import {
 } from './lib/persistence';
 import {
   createMediaRegistry,
+  drawLiveCaptions,
   getMaskClipStyle,
   renderSceneToCanvas,
   renderTransitionFrame,
@@ -92,8 +96,18 @@ import { VirtualCameraModal } from './components/VirtualCameraModal';
 import { VoiceStudioModal } from './components/VoiceStudioModal';
 import { BackdropStickerModal } from './components/BackdropStickerModal';
 import { CameraControlModal } from './components/CameraControlModal';
+import { CaptionsModal } from './components/CaptionsModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import type { StickerPreset, StudioBackdropPreset } from './lib/studioAssets';
+import {
+  DEFAULT_QUOTE_STYLE,
+  ensureStudioFontLoaded,
+  type QuoteStyleConfig,
+} from './lib/studioFonts';
+import {
+  applyCaptionCorrections,
+  DEFAULT_CAPTION_SETTINGS,
+} from './lib/captions';
 import {
   AUTO_DIRECTOR_SEQUENCE,
   DEFAULT_CAMERA_SETTINGS,
@@ -215,6 +229,7 @@ export default function App() {
   const [showVirtualCam, setShowVirtualCam] = useState(false);
   const [showVoiceStudio, setShowVoiceStudio] = useState(false);
   const [showCameraControl, setShowCameraControl] = useState(false);
+  const [showCaptionsModal, setShowCaptionsModal] = useState(false);
   const [showBackdropModal, setShowBackdropModal] = useState(false);
   const [backdropModalTab, setBackdropModalTab] = useState<'backdrops' | 'stickers'>('backdrops');
   const [channelName, setChannelName] = useState<string>(() => {
@@ -224,6 +239,28 @@ export default function App() {
       return 'SanjaayTechie';
     }
   });
+  const [quoteStyle, setQuoteStyle] = useState<QuoteStyleConfig>(() => {
+    try {
+      const raw = localStorage.getItem('airstage_quote_style_v1');
+      if (raw) return { ...DEFAULT_QUOTE_STYLE, ...JSON.parse(raw) };
+    } catch {
+      // ignore
+    }
+    return DEFAULT_QUOTE_STYLE;
+  });
+  const [captionSettings, setCaptionSettings] = useState<CaptionSettings>(() => {
+    try {
+      const raw = localStorage.getItem('airstage_captions_v1');
+      if (raw) return { ...DEFAULT_CAPTION_SETTINGS, ...JSON.parse(raw) };
+    } catch {
+      // ignore
+    }
+    return DEFAULT_CAPTION_SETTINGS;
+  });
+  const [liveCaptionText, setLiveCaptionText] = useState('');
+  const [captionSegments, setCaptionSegments] = useState<CaptionSegment[]>([]);
+  const [captionListening, setCaptionListening] = useState(false);
+  const [speechError, setSpeechError] = useState<string | null>(null);
   const [cleanOutputMode, setCleanOutputMode] = useState(false);
   const [pipActive, setPipActive] = useState(false);
   const [mobileDockTab, setMobileDockTab] = useState<
@@ -300,6 +337,14 @@ export default function App() {
   outputSettingsRef.current = outputSettings;
   const cleanOutputModeRef = useRef(cleanOutputMode);
   cleanOutputModeRef.current = cleanOutputMode;
+  const quoteStyleRef = useRef(quoteStyle);
+  quoteStyleRef.current = quoteStyle;
+  const captionSettingsRef = useRef(captionSettings);
+  captionSettingsRef.current = captionSettings;
+  const liveCaptionTextRef = useRef(liveCaptionText);
+  liveCaptionTextRef.current = liveCaptionText;
+  const captionListeningRef = useRef(false);
+  const speechRecRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
 
   const dims = useMemo(
     () => getCanvasDimensions(outputSettings.aspectRatio, outputSettings.resolution),
@@ -498,7 +543,8 @@ export default function App() {
             targetDims.width,
             targetDims.height,
             mediaRegistryRef.current,
-            nowMs
+            nowMs,
+            quoteStyleRef.current
           );
         }
 
@@ -522,9 +568,19 @@ export default function App() {
           targetDims.width,
           targetDims.height,
           mediaRegistryRef.current,
-          nowMs
+          nowMs,
+          quoteStyleRef.current
         );
       }
+
+      // Burn live captions (English / Kannada) onto the recorded & streamed Program output
+      drawLiveCaptions(
+        pCtx,
+        captionSettingsRef.current,
+        liveCaptionTextRef.current,
+        targetDims.width,
+        targetDims.height
+      );
 
       // Render Preview stage when Studio Mode is enabled
       if (studioModeRef.current && previewCanvasRef.current) {
@@ -547,7 +603,15 @@ export default function App() {
             targetDims.width,
             targetDims.height,
             mediaRegistryRef.current,
-            nowMs
+            nowMs,
+            quoteStyleRef.current
+          );
+          drawLiveCaptions(
+            prevCtx,
+            captionSettingsRef.current,
+            liveCaptionTextRef.current,
+            targetDims.width,
+            targetDims.height
           );
         }
       }
@@ -615,7 +679,8 @@ export default function App() {
             fromSnap.width,
             fromSnap.height,
             mediaRegistryRef.current,
-            Date.now()
+            Date.now(),
+            quoteStyleRef.current
           );
         }
         const toSnap = document.createElement('canvas');
@@ -2113,6 +2178,237 @@ export default function App() {
     );
   }, [editableScene]);
 
+  const handleChangeQuoteStyle = useCallback((patch: Partial<QuoteStyleConfig>) => {
+    setQuoteStyle((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.fontFamily) ensureStudioFontLoaded(patch.fontFamily);
+      try {
+        localStorage.setItem('airstage_quote_style_v1', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleChangeCaptionSettings = useCallback((patch: Partial<CaptionSettings>) => {
+    setCaptionSettings((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.fontFamily) ensureStudioFontLoaded(patch.fontFamily);
+      try {
+        localStorage.setItem('airstage_captions_v1', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const speechSupported =
+    typeof window !== 'undefined' &&
+    Boolean(
+      (window as unknown as Record<string, unknown>).SpeechRecognition ||
+        (window as unknown as Record<string, unknown>).webkitSpeechRecognition
+    );
+
+  const stopSpeechRecognition = useCallback(() => {
+    captionListeningRef.current = false;
+    setCaptionListening(false);
+    if (speechRecRef.current) {
+      try {
+        speechRecRef.current.abort();
+      } catch {
+        // ignore
+      }
+      speechRecRef.current = null;
+    }
+  }, []);
+
+  const startSpeechRecognition = useCallback(() => {
+    const win = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        onresult: ((ev: {
+          resultIndex: number;
+          results: ArrayLike<{
+            isFinal: boolean;
+            0: { transcript: string };
+          }>;
+        }) => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+        abort: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        onresult: ((ev: {
+          resultIndex: number;
+          results: ArrayLike<{
+            isFinal: boolean;
+            0: { transcript: string };
+          }>;
+        }) => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+        abort: () => void;
+      };
+    };
+    const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!Ctor) {
+      setSpeechError('Speech recognition is not supported in this browser. Try Chrome or Edge.');
+      return;
+    }
+    stopSpeechRecognition();
+    setSpeechError(null);
+    captionListeningRef.current = true;
+    setCaptionListening(true);
+    handleChangeCaptionSettings({ enabled: true });
+
+    const rec = new Ctor();
+    rec.lang = captionSettingsRef.current.language;
+    rec.continuous = true;
+    rec.interimResults = true;
+
+    rec.onresult = (ev) => {
+      let interim = '';
+      let finalChunk = '';
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const res = ev.results[i];
+        const text = res[0]?.transcript || '';
+        if (res.isFinal) {
+          finalChunk += text + ' ';
+        } else {
+          interim += text;
+        }
+      }
+      const cfg = captionSettingsRef.current;
+      if (finalChunk.trim()) {
+        const raw = finalChunk.trim();
+        const corrected = applyCaptionCorrections(
+          raw,
+          cfg.correctionRules,
+          cfg.autoCorrectEnabled
+        );
+        setLiveCaptionText(corrected);
+        setCaptionSegments((prev) => [
+          ...prev.slice(-199),
+          {
+            id: `cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            text: corrected,
+            rawText: raw,
+            language: cfg.language,
+            createdAt: Date.now(),
+          },
+        ]);
+      } else if (interim.trim()) {
+        const corrected = applyCaptionCorrections(
+          interim.trim(),
+          cfg.correctionRules,
+          cfg.autoCorrectEnabled
+        );
+        setLiveCaptionText(corrected);
+      }
+    };
+
+    rec.onerror = (ev) => {
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+        setSpeechError('Microphone permission blocked for live captions.');
+        stopSpeechRecognition();
+      } else if (ev.error && ev.error !== 'no-speech' && ev.error !== 'aborted') {
+        setSpeechError(`Caption mic notice: ${ev.error}`);
+      }
+    };
+
+    rec.onend = () => {
+      if (captionListeningRef.current) {
+        try {
+          rec.lang = captionSettingsRef.current.language;
+          rec.start();
+        } catch {
+          // ignore restart collision
+        }
+      }
+    };
+
+    speechRecRef.current = rec;
+    try {
+      rec.start();
+    } catch {
+      setSpeechError('Could not start speech recognition. Try again.');
+      stopSpeechRecognition();
+    }
+  }, [handleChangeCaptionSettings, stopSpeechRecognition]);
+
+  useEffect(() => {
+    return () => {
+      stopSpeechRecognition();
+    };
+  }, [stopSpeechRecognition]);
+
+  const handleToggleCaptionListening = useCallback(() => {
+    if (captionListeningRef.current) {
+      stopSpeechRecognition();
+    } else {
+      startSpeechRecognition();
+    }
+  }, [startSpeechRecognition, stopSpeechRecognition]);
+
+  const handlePushManualCaption = useCallback(
+    (text: string) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      handleChangeCaptionSettings({ enabled: true });
+      setLiveCaptionText(cleaned);
+      setCaptionSegments((prev) => [
+        ...prev.slice(-199),
+        {
+          id: `cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          text: cleaned,
+          rawText: cleaned,
+          language: captionSettingsRef.current.language,
+          createdAt: Date.now(),
+        },
+      ]);
+    },
+    [handleChangeCaptionSettings]
+  );
+
+  const handleUpdateCaptionSegment = useCallback(
+    (id: string, nextText: string) => {
+      setCaptionSegments((prev) =>
+        prev.map((seg) => (seg.id === id ? { ...seg, text: nextText } : seg))
+      );
+    },
+    []
+  );
+
+  const handleApplyRulesToSegments = useCallback(() => {
+    const cfg = captionSettingsRef.current;
+    setCaptionSegments((prev) =>
+      prev.map((seg) => ({
+        ...seg,
+        text: applyCaptionCorrections(seg.text, cfg.correctionRules, true),
+      }))
+    );
+    if (liveCaptionTextRef.current) {
+      setLiveCaptionText(
+        applyCaptionCorrections(
+          liveCaptionTextRef.current,
+          cfg.correctionRules,
+          true
+        )
+      );
+    }
+  }, []);
+
   const handleChangeChannelName = (nextName: string) => {
     setChannelName(nextName);
     try {
@@ -2521,6 +2817,21 @@ export default function App() {
             >
               <Camera className="w-3.5 h-3.5 text-[#60A5FA]" />
               <span className="hidden lg:inline">Camera</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowCaptionsModal(true)}
+              title="Live Captions, Kannada & Style Editor"
+              aria-label="Live Captions and Corrections"
+              className={`hidden sm:flex items-center gap-1.5 h-8 px-2.5 rounded text-xs font-medium border transition-colors whitespace-nowrap ${
+                captionSettings.enabled
+                  ? 'bg-[#2563EB]/20 text-[#93C5FD] border-[#3B82F6]/40'
+                  : 'bg-[#171B24] hover:bg-[#212633] text-[#C6CDD9] border-[#242936]'
+              }`}
+            >
+              <Subtitles className="w-3.5 h-3.5 text-[#38BDF8]" />
+              <span className="hidden lg:inline">Captions</span>
             </button>
 
             <button
@@ -3270,6 +3581,8 @@ export default function App() {
         activeBackdropId={activeBackdropSource?.backdropId}
         backdropVisible={Boolean(activeBackdropSource?.visible)}
         channelName={channelName}
+        quoteStyle={quoteStyle}
+        onChangeQuoteStyle={handleChangeQuoteStyle}
         onChangeChannelName={handleChangeChannelName}
         onToggleBackdropVisible={handleToggleBackdropVisible}
         onSelectBackdrop={handleSelectBackdrop}
@@ -3294,11 +3607,33 @@ export default function App() {
         }
         videoDevices={videoDevices}
         channelName={channelName}
+        quoteStyle={quoteStyle}
         onSwitchCameraDevice={(srcId, devId) =>
           void captureWebcamIntoSource(srcId, devId)
         }
         onUpdateCameraSettings={handleUpdateCameraSettings}
         onAddWebcamSource={() => void captureWebcamIntoSource()}
+      />
+
+      <CaptionsModal
+        open={showCaptionsModal}
+        onClose={() => setShowCaptionsModal(false)}
+        settings={captionSettings}
+        onChangeSettings={handleChangeCaptionSettings}
+        liveText={liveCaptionText}
+        listening={captionListening}
+        speechSupported={speechSupported}
+        speechError={speechError}
+        onToggleListening={handleToggleCaptionListening}
+        onPushManualCaption={handlePushManualCaption}
+        onClearCaption={() => setLiveCaptionText('')}
+        segments={captionSegments}
+        onUpdateSegment={handleUpdateCaptionSegment}
+        onDeleteSegment={(id) =>
+          setCaptionSegments((prev) => prev.filter((s) => s.id !== id))
+        }
+        onClearSegments={() => setCaptionSegments([])}
+        onApplyRulesToSegments={handleApplyRulesToSegments}
       />
 
       {/* Smart Recording Mode Prompt for scenes containing unbound Browser URL Overlays */}

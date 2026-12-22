@@ -1,4 +1,10 @@
-export type BackdropCategory = 'neon' | 'studio' | 'quotes';
+import {
+  buildCanvasFont,
+  isKannadaText,
+  type QuoteStyleConfig,
+} from './studioFonts';
+
+export type BackdropCategory = 'neon' | 'studio' | 'quotes' | 'kannada';
 
 export interface StudioBackdropPreset {
   id: string;
@@ -195,6 +201,50 @@ export const STUDIO_BACKDROPS: StudioBackdropPreset[] = [
     quote: 'Every big channel started at zero subscribers and one honest video.',
     author: 'Keep Going',
   },
+  {
+    id: 'quote-kn-consistency',
+    name: 'ನಿರಂತರ ಪರಿಶ್ರಮ (Kannada)',
+    category: 'kannada',
+    style: 'quote-card',
+    primary: '#0A0E15',
+    secondary: '#151E30',
+    accent: '#38BDF8',
+    quote: 'ನಿರಂತರ ಪರಿಶ್ರಮವೇ ದೊಡ್ಡ ಯಶಸ್ಸಿನ ರಹಸ್ಯ.',
+    author: 'ಕನ್ನಡ ಪ್ರೇರಣೆ',
+  },
+  {
+    id: 'quote-kn-tech',
+    name: 'ಇತಿಹಾಸ & ತಂತ್ರಜ್ಞಾನ',
+    category: 'kannada',
+    style: 'quote-card',
+    primary: '#12100B',
+    secondary: '#241D11',
+    accent: '#FBBF24',
+    quote: 'ಇತಿಹಾಸವು ಇಂದನ್ನು ವಿವರಿಸುತ್ತದೆ. ತಂತ್ರಜ್ಞಾನವು ನಾಳೆಯನ್ನು ರೂಪಿಸುತ್ತದೆ.',
+    author: 'SanjaayTechie',
+  },
+  {
+    id: 'quote-kn-start',
+    name: 'ಈಗಲೇ ಪ್ರಾರಂಭಿಸಿ',
+    category: 'kannada',
+    style: 'quote-card',
+    primary: '#0D0B14',
+    secondary: '#1E1730',
+    accent: '#A78BFA',
+    quote: 'ಸಿದ್ಧತೆಗಾಗಿ ಕಾಯಬೇಡಿ. ಈಗಲೇ ಪ್ರಾರಂಭಿಸಿ, ಪ್ರತಿದಿನ ಬೆಳೆಯಿರಿ.',
+    author: 'ಸ್ಫೂರ್ತಿ',
+  },
+  {
+    id: 'quote-kn-story',
+    name: 'ಕಥೆಯ ಶಕ್ತಿ (Storytelling)',
+    category: 'kannada',
+    style: 'quote-card',
+    primary: '#081211',
+    secondary: '#122624',
+    accent: '#34D399',
+    quote: 'ಕಥೆಯ ಶಕ್ತಿ ಎಂದಿಗೂ ಅಳಿಯುವುದಿಲ್ಲ — ನಿಮ್ಮ ಧ್ವನಿಯಿಂದ ಜಗತ್ತನ್ನು ತಲುಪಿ.',
+    author: 'ಕನ್ನಡ ಕ್ರಿಯೇಟರ್',
+  },
 ];
 
 export const STICKER_PRESETS: StickerPreset[] = [
@@ -379,7 +429,8 @@ export function drawStudioBackdrop(
   w: number,
   h: number,
   nowMs: number,
-  customNeonText?: string
+  customNeonText?: string,
+  quoteStyle?: Partial<QuoteStyleConfig>
 ) {
   const preset =
     STUDIO_BACKDROPS.find((b) => b.id === backdropId) || STUDIO_BACKDROPS[0];
@@ -446,7 +497,8 @@ export function drawStudioBackdrop(
       ctx.fillRect(x, y, w, h);
 
       // Backing acrylic neon frame
-      ctx.font = `700 ${Math.round(fontSize)}px "Plus Jakarta Sans", sans-serif`;
+      const neonFont = buildCanvasFont(quoteStyle?.fontFamily, fontSize, '700');
+      ctx.font = neonFont;
       const textW = Math.min(w * 0.82, ctx.measureText(signText).width);
       const boxW = textW + fontSize * 0.85;
       const boxH = fontSize * 1.65;
@@ -465,14 +517,14 @@ export function drawStudioBackdrop(
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = `700 ${Math.round(fontSize)}px "Plus Jakarta Sans", sans-serif`;
+      ctx.font = neonFont;
       ctx.shadowColor = '#22D3EE';
       ctx.shadowBlur = fontSize * 0.55 * pulse;
       ctx.fillStyle = '#E0F2FE';
       ctx.fillText(signText, cx, cy + fontSize * 0.03, w * 0.78);
       ctx.shadowColor = '#3B82F6';
       ctx.shadowBlur = fontSize * 0.9 * pulse;
-      ctx.fillStyle = '#FFFFFF';
+      ctx.fillStyle = quoteStyle?.textColor || '#FFFFFF';
       ctx.fillText(signText, cx, cy + fontSize * 0.03, w * 0.78);
       ctx.restore();
 
@@ -587,25 +639,37 @@ export function drawStudioBackdrop(
     ctx.fillStyle = preset.accent;
     ctx.fillRect(x + w * 0.44, y + h * 0.29, w * 0.12, Math.max(2, h * 0.006));
 
-    const quote = preset.quote || '';
-    const fontSize = Math.max(10, Math.min(w * 0.044, h * 0.072));
-    ctx.font = `600 ${Math.round(fontSize)}px "Plus Jakarta Sans", sans-serif`;
-    ctx.fillStyle = '#F8FAFC';
+    const quote = (quoteStyle?.customQuote?.trim() || preset.quote || '').trim();
+    const author = (quoteStyle?.customAuthor?.trim() || preset.author || '').trim();
+    const hasKn = isKannadaText(quote);
+    const chosenFontId =
+      quoteStyle?.fontFamily || (hasKn ? 'noto-sans-kannada' : 'plus-jakarta');
+    const fontSize = Math.max(
+      10,
+      Math.min(w * (hasKn ? 0.041 : 0.045), h * (hasKn ? 0.068 : 0.074))
+    );
+    ctx.font = buildCanvasFont(chosenFontId, fontSize);
+    ctx.fillStyle = quoteStyle?.textColor || '#F8FAFC';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const lines = wrapQuoteLines(ctx, `“${quote}”`, w * 0.72);
-    const lh = fontSize * 1.32;
+    const lines = wrapQuoteLines(ctx, `“${quote}”`, w * 0.74);
+    const lh = fontSize * (hasKn ? 1.48 : 1.32);
     const startY = y + h * 0.49 - ((lines.length - 1) * lh) / 2;
     lines.forEach((ln, idx) => {
-      ctx.fillText(ln, x + w * 0.5, startY + idx * lh, w * 0.76);
+      ctx.fillText(ln, x + w * 0.5, startY + idx * lh, w * 0.78);
     });
 
-    if (preset.author) {
+    if (author) {
       const subSize = Math.max(7, fontSize * 0.42);
-      ctx.font = `500 ${Math.round(subSize)}px "DM Sans", sans-serif`;
+      const authorHasKn = isKannadaText(author);
+      ctx.font = buildCanvasFont(
+        authorHasKn ? 'noto-sans-kannada' : 'dm-sans',
+        subSize,
+        '500'
+      );
       ctx.fillStyle = preset.accent;
       ctx.fillText(
-        `— ${preset.author}`,
+        `— ${author}`,
         x + w * 0.5,
         startY + lines.length * lh + fontSize * 0.35
       );

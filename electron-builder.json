@@ -14,6 +14,7 @@
   },
   "win": {
     "icon": "public/pwa-512x512.png",
+    "requestedExecutionLevel": "asInvoker",
     "target": [
       { "target": "msi", "arch": ["x64"] },
       { "target": "nsis", "arch": ["x64"] }
@@ -35,9 +36,14 @@
     "icon": "public/pwa-512x512.png",
     "category": "public.app-category.video",
     "hardenedRuntime": false,
+    "entitlements": "electron/entitlements.mac.plist",
+    "entitlementsInherit": "electron/entitlements.mac.plist",
     "extendInfo": {
-      "NSCameraUsageDescription": "AirStage Studio uses your camera for live streaming and recording.",
-      "NSMicrophoneUsageDescription": "AirStage Studio uses your microphone for podcast voice enhancement and recording."
+      "NSCameraUsageDescription": "AirStage Studio needs access to your cameras (built-in, USB, and iPhone Continuity Camera) for live streaming and recording.",
+      "NSCameraUseContinuityCameraDeviceType": true,
+      "NSMicrophoneUsageDescription": "AirStage Studio needs access to your microphones for podcast voice enhancement, multi-mic mixing, live captions, and recording.",
+      "NSAudioCaptureUsageDescription": "AirStage Studio needs audio capture permission to record microphone and system audio.",
+      "NSScreenCaptureUsageDescription": "AirStage Studio needs screen recording permission to capture displays and application windows."
     },
     "target": [
       { "target": "dmg", "arch": ["universal", "arm64", "x64"] },

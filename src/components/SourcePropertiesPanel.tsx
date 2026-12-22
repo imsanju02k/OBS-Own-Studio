@@ -11,6 +11,10 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { SourceMaskShape, StudioSource } from '../types/studio';
+import {
+  ensureStudioFontLoaded,
+  STUDIO_FONT_OPTIONS,
+} from '../lib/studioFonts';
 
 interface SourcePropertiesPanelProps {
   source: StudioSource | null;
@@ -758,6 +762,28 @@ export function SourcePropertiesPanel({
               </button>
             </div>
           )}
+
+          <div className="space-y-2">
+            <label className="block">
+              <span className="block text-[11px] text-[#8E96A6] mb-1">
+                Font Style (English &amp; ಕನ್ನಡ)
+              </span>
+              <select
+                value={source.fontFamily || 'plus-jakarta'}
+                onChange={(e) => {
+                  ensureStudioFontLoaded(e.target.value);
+                  onUpdate(source.id, { fontFamily: e.target.value });
+                }}
+                className="w-full h-8 px-2 bg-[#171A21] border border-[#282D3B] rounded text-[#F1F2F4] text-xs focus:outline-none focus:border-[#3B82F6]"
+              >
+                {STUDIO_FONT_OPTIONS.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
 
           <div className="grid grid-cols-2 gap-2">
             <label className="block">

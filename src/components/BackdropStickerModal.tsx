@@ -16,6 +16,11 @@ import {
   type StickerPreset,
   type StudioBackdropPreset,
 } from '../lib/studioAssets';
+import {
+  ensureStudioFontLoaded,
+  STUDIO_FONT_OPTIONS,
+  type QuoteStyleConfig,
+} from '../lib/studioFonts';
 
 interface BackdropStickerModalProps {
   open: boolean;
@@ -24,6 +29,8 @@ interface BackdropStickerModalProps {
   activeBackdropId?: string;
   backdropVisible: boolean;
   channelName: string;
+  quoteStyle: QuoteStyleConfig;
+  onChangeQuoteStyle: (patch: Partial<QuoteStyleConfig>) => void;
   onChangeChannelName: (name: string) => void;
   onToggleBackdropVisible: () => void;
   onSelectBackdrop: (preset: StudioBackdropPreset, applyAll?: boolean) => void;
@@ -34,19 +41,35 @@ interface BackdropStickerModalProps {
 function BackdropThumb({
   preset,
   channelName,
+  quoteStyle,
 }: {
   preset: StudioBackdropPreset;
   channelName: string;
+  quoteStyle: QuoteStyleConfig;
 }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
+    ensureStudioFontLoaded(quoteStyle.fontFamily, preset.quote || channelName);
     const canvas = ref.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    drawStudioBackdrop(ctx, preset.id, 0, 0, canvas.width, canvas.height, 1200, channelName);
-  }, [preset.id, channelName]);
+    drawStudioBackdrop(
+      ctx,
+      preset.id,
+      0,
+      0,
+      canvas.width,
+      canvas.height,
+      1200,
+      channelName,
+      {
+        fontFamily: quoteStyle.fontFamily,
+        textColor: quoteStyle.textColor,
+      }
+    );
+  }, [preset.id, preset.quote, channelName, quoteStyle.fontFamily, quoteStyle.textColor]);
 
   return (
     <canvas
@@ -110,6 +133,8 @@ export function BackdropStickerModal({
   activeBackdropId,
   backdropVisible,
   channelName,
+  quoteStyle,
+  onChangeQuoteStyle,
   onChangeChannelName,
   onToggleBackdropVisible,
   onSelectBackdrop,
@@ -229,6 +254,73 @@ export function BackdropStickerModal({
               )}
             </div>
 
+            {/* Quote Font Style (English & Kannada), Text Color & Custom Quote */}
+            <div className="p-3 rounded-md bg-[#0E1015] border border-[#232732] space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1.2fr)_auto_minmax(0,1fr)] gap-2.5 items-end">
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-[#9CA3AF]">
+                    Quote &amp; Neon Font Style (English + ಕನ್ನಡ)
+                  </span>
+                  <select
+                    value={quoteStyle.fontFamily}
+                    onChange={(e) => {
+                      ensureStudioFontLoaded(e.target.value);
+                      onChangeQuoteStyle({ fontFamily: e.target.value });
+                    }}
+                    className="w-full h-8 px-2.5 text-xs bg-[#171B24] border border-[#2A3040] rounded text-white focus:outline-none focus:border-[#3B82F6]"
+                  >
+                    {STUDIO_FONT_OPTIONS.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label} — {f.sample}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-[#9CA3AF]">Text Color</span>
+                  <input
+                    type="color"
+                    value={quoteStyle.textColor}
+                    onChange={(e) => onChangeQuoteStyle({ textColor: e.target.value })}
+                    className="w-12 h-8 bg-[#171B24] border border-[#2A3040] rounded p-0.5 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-[#9CA3AF]">Custom Author</span>
+                  <input
+                    type="text"
+                    value={quoteStyle.customAuthor}
+                    onChange={(e) => onChangeQuoteStyle({ customAuthor: e.target.value })}
+                    placeholder="Optional (e.g. SanjaayTechie)"
+                    style={{
+                      fontFamily:
+                        '"Plus Jakarta Sans", "Noto Sans Kannada", sans-serif',
+                    }}
+                    className="w-full h-8 px-2.5 text-xs bg-[#171B24] border border-[#2A3040] rounded text-white focus:outline-none focus:border-[#3B82F6]"
+                  />
+                </label>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] text-[#9CA3AF]">
+                  Custom Quote Override (leave blank to use preset quote — English or ಕನ್ನಡ)
+                </span>
+                <input
+                  type="text"
+                  value={quoteStyle.customQuote}
+                  onChange={(e) => onChangeQuoteStyle({ customQuote: e.target.value })}
+                  placeholder="Type your own quote in English or ಕನ್ನಡ..."
+                  style={{
+                    fontFamily:
+                      '"Plus Jakarta Sans", "Noto Sans Kannada", sans-serif',
+                  }}
+                  className="w-full h-8 px-2.5 text-xs bg-[#171B24] border border-[#2A3040] rounded text-white focus:outline-none focus:border-[#3B82F6]"
+                />
+              </label>
+            </div>
+
             {/* Category Filters */}
             <div className="flex flex-wrap items-center gap-1.5">
               {(
@@ -236,7 +328,8 @@ export function BackdropStickerModal({
                   { id: 'all', label: `All (${STUDIO_BACKDROPS.length})` },
                   { id: 'neon', label: 'Neon Channel' },
                   { id: 'studio', label: 'Studio Walls' },
-                  { id: 'quotes', label: 'Motivation Quotes' },
+                  { id: 'quotes', label: 'English Quotes' },
+                  { id: 'kannada', label: 'ಕನ್ನಡ Quotes' },
                 ] as const
               ).map((f) => (
                 <button
@@ -270,7 +363,11 @@ export function BackdropStickerModal({
                     }`}
                   >
                     <div className="relative">
-                      <BackdropThumb preset={preset} channelName={channelName} />
+                      <BackdropThumb
+                        preset={preset}
+                        channelName={channelName}
+                        quoteStyle={quoteStyle}
+                      />
                       {isActive && (
                         <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-[#2563EB] flex items-center justify-center">
                           <Check className="w-3 h-3 text-white" />

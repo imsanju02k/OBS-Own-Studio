@@ -2,6 +2,7 @@ import { FilesetResolver, ImageSegmenter } from '@mediapipe/tasks-vision';
 import type { CameraLightingSettings } from '../types/studio';
 import { buildCameraFilterCss } from './cameraPresets';
 import { drawStudioBackdrop } from './studioAssets';
+import type { QuoteStyleConfig } from './studioFonts';
 
 type SegmenterStatus = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -77,7 +78,8 @@ class WebcamSegmenterEngine {
     cam: CameraLightingSettings,
     nowMs: number,
     channelName?: string,
-    mirror = false
+    mirror = false,
+    quoteStyle?: Partial<QuoteStyleConfig>
   ): HTMLCanvasElement | null {
     if (video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
       return null;
@@ -182,7 +184,8 @@ class WebcamSegmenterEngine {
         w,
         h,
         nowMs,
-        channelName
+        channelName,
+        quoteStyle
       );
     } else {
       const blurAmt = Math.max(4, Math.min(28, cam.bgBlurPx || 14));

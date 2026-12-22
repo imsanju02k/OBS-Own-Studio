@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import type {
+  CaptionSettings,
   SourceMaskShape,
   StudioScene,
   StudioSource,
@@ -12,6 +13,11 @@ import {
   CAMERA_ANGLE_PRESETS,
 } from './cameraPresets';
 import { webcamSegmenter } from './webcamSegmenter';
+import {
+  buildCanvasFont,
+  isKannadaText,
+  type QuoteStyleConfig,
+} from './studioFonts';
 
 const angleLerpMap = new Map<
   string,
@@ -362,14 +368,14 @@ function drawOverlayWidget(
 
     const padX = Math.max(22 * scale, w * 0.06);
     ctx.fillStyle = textColor;
-    ctx.font = `700 ${Math.round(Math.min(h * 0.34, 42 * scale))}px "Plus Jakarta Sans", sans-serif`;
+    ctx.font = buildCanvasFont(src.fontFamily, Math.min(h * 0.34, 42 * scale), '700');
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
     ctx.fillText(src.text || 'Presenter Name', x + padX, y + h * 0.38, w - padX * 1.4);
 
     if (src.subText) {
       ctx.fillStyle = 'rgba(226,232,240,0.82)';
-      ctx.font = `500 ${Math.round(Math.min(h * 0.2, 22 * scale))}px "DM Sans", sans-serif`;
+      ctx.font = buildCanvasFont(src.fontFamily || 'dm-sans', Math.min(h * 0.2, 22 * scale), '500');
       ctx.fillText(src.subText, x + padX, y + h * 0.7, w - padX * 1.4);
     }
     return;
@@ -396,7 +402,7 @@ function drawOverlayWidget(
     ctx.clip();
 
     const tickerText = (src.text || 'AirStage Studio Live Broadcast') + '    •    ';
-    ctx.font = `500 ${Math.round(h * 0.34)}px "DM Sans", sans-serif`;
+    ctx.font = buildCanvasFont(src.fontFamily || 'dm-sans', h * 0.34, '500');
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = textColor;
@@ -514,7 +520,8 @@ export function drawSource(
   canvasW: number,
   canvasH: number,
   registry: MediaRegistry,
-  nowMs: number
+  nowMs: number,
+  globalQuoteStyle?: Partial<QuoteStyleConfig>
 ) {
   if (!src.visible || src.opacity <= 0 || src.type === 'audio-input') return;
 
@@ -561,7 +568,12 @@ export function drawSource(
   }
 
   if (src.backdropId) {
-    drawStudioBackdrop(ctx, src.backdropId, x, y, w, h, nowMs, src.text);
+    drawStudioBackdrop(ctx, src.backdropId, x, y, w, h, nowMs, src.text, {
+      fontFamily: src.fontFamily || globalQuoteStyle?.fontFamily,
+      textColor: src.quoteColor || globalQuoteStyle?.textColor,
+      customQuote: src.quoteText || globalQuoteStyle?.customQuote,
+      customAuthor: src.quoteAuthor || globalQuoteStyle?.customAuthor,
+    });
   } else if (src.type === 'color') {
     const startColor = src.color || '#11141B';
     if (src.gradientEnd) {
@@ -615,7 +627,8 @@ export function drawSource(
               cam,
               nowMs,
               src.text || 'SanjaayTechie',
-              Boolean(src.mirror)
+              Boolean(src.mirror),
+              globalQuoteStyle
             )
           : null;
 
@@ -718,16 +731,16 @@ export function drawSource(
     ctx.textAlign = align;
     ctx.textBaseline = 'top';
     ctx.fillStyle = src.textColor || '#F8FAFC';
-    ctx.font = `700 ${mainFontSize}px "Plus Jakarta Sans", sans-serif`;
+    ctx.font = buildCanvasFont(src.fontFamily, mainFontSize, '700');
     const lines = wrapTextLines(ctx, src.text || '', w);
-    const lineHeight = mainFontSize * 1.15;
+    const lineHeight = mainFontSize * (isKannadaText(src.text || '') ? 1.38 : 1.15);
     lines.forEach((line, idx) => {
       ctx.fillText(line, textX, y + idx * lineHeight, w);
     });
     if (src.subText) {
       const subSize = Math.max(14 * scale, mainFontSize * 0.4);
       ctx.fillStyle = 'rgba(203,213,225,0.86)';
-      ctx.font = `400 ${Math.round(subSize)}px "DM Sans", sans-serif`;
+      ctx.font = buildCanvasFont(src.fontFamily || 'dm-sans', subSize, '400');
       ctx.fillText(
         src.subText,
         textX,
@@ -766,7 +779,8 @@ export function renderSceneToCanvas(
   canvasW: number,
   canvasH: number,
   registry: MediaRegistry,
-  nowMs: number
+  nowMs: number,
+  globalQuoteStyle?: Partial<QuoteStyleConfig>
 ) {
   ctx.save();
   ctx.fillStyle = '#07080B';
@@ -774,9 +788,113 @@ export function renderSceneToCanvas(
 
   if (scene) {
     for (const src of scene.sources) {
-      drawSource(ctx, src, canvasW, canvasH, registry, nowMs);
+      drawSource(ctx, src, canvasW, canvasH, registry, nowMs, globalQuoteStyle);
     }
   }
+
+  ctx.restore();
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    return `rgba(${r},${g},${b},${alpha})`;
+  }
+  const num = parseInt(clean.padEnd(6, '0').slice(0, 6), 16);
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+/**
+ * Draws live corrected captions (English or Kannada) directly onto the broadcast
+ * recording & streaming canvas so viewers see the exact styled subtitles.
+ */
+export function drawLiveCaptions(
+  ctx: CanvasRenderingContext2D,
+  settings: CaptionSettings,
+  rawCaptionText: string,
+  canvasW: number,
+  canvasH: number
+) {
+  if (!settings.enabled || !settings.showOnCanvas) return;
+  const trimmed = rawCaptionText.trim();
+  if (!trimmed) return;
+
+  const hasKn = isKannadaText(trimmed);
+  const text = settings.uppercase && !hasKn ? trimmed.toUpperCase() : trimmed;
+  const scale = canvasH / 1080;
+  const fontSize = Math.max(12, Math.round(settings.fontSize * scale));
+  const maxTextW = canvasW * (canvasW < canvasH ? 0.86 : 0.78);
+  const fontId = hasKn && settings.fontFamily === 'oswald' ? 'noto-sans-kannada' : settings.fontFamily;
+
+  ctx.save();
+  ctx.font = buildCanvasFont(fontId, fontSize, '600');
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  let lines = wrapTextLines(ctx, text, maxTextW);
+  if (lines.length > settings.maxLines) {
+    lines = lines.slice(lines.length - settings.maxLines);
+  }
+
+  const lh = fontSize * (hasKn ? 1.48 : 1.28);
+  const padX = fontSize * 0.72;
+  const padY = fontSize * 0.36;
+
+  let widestLine = 0;
+  for (const ln of lines) {
+    widestLine = Math.max(widestLine, ctx.measureText(ln).width);
+  }
+  const boxW = Math.min(canvasW * 0.92, widestLine + padX * 2);
+  const boxH = lines.length * lh + padY * 2;
+  const cx = canvasW / 2;
+
+  let centerY = canvasH - boxH / 2 - canvasH * 0.065;
+  if (settings.position === 'top') {
+    centerY = boxH / 2 + canvasH * 0.065;
+  } else if (settings.position === 'lower-middle') {
+    centerY = canvasH * 0.72;
+  }
+
+  const boxX = cx - boxW / 2;
+  const boxY = centerY - boxH / 2;
+
+  if (settings.bgOpacity > 0.02) {
+    const r = Math.min(18 * scale, boxH * 0.28);
+    drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, r);
+    ctx.fillStyle = hexToRgba(settings.bgColor || '#090C12', settings.bgOpacity);
+    ctx.fill();
+
+    if (settings.stylePreset === 'neon-pill') {
+      ctx.strokeStyle = settings.highlightColor || '#22D3EE';
+      ctx.lineWidth = Math.max(1.5, 2.5 * scale);
+      ctx.shadowColor = settings.highlightColor || '#22D3EE';
+      ctx.shadowBlur = 14 * scale;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    } else if (settings.stylePreset === 'crimson-live') {
+      ctx.fillStyle = settings.highlightColor || '#F43F5E';
+      ctx.fillRect(boxX, boxY, Math.max(4, 6 * scale), boxH);
+    } else if (settings.stylePreset === 'kannada-clean') {
+      ctx.fillStyle = settings.highlightColor || '#FBBF24';
+      ctx.fillRect(boxX, boxY + boxH - Math.max(2, 3.5 * scale), boxW, Math.max(2, 3.5 * scale));
+    }
+  } else {
+    ctx.shadowColor = 'rgba(0,0,0,0.92)';
+    ctx.shadowBlur = 10 * scale;
+    ctx.shadowOffsetY = 2 * scale;
+  }
+
+  ctx.fillStyle = settings.textColor || '#F8FAFC';
+  const startY = centerY - ((lines.length - 1) * lh) / 2;
+  lines.forEach((ln, idx) => {
+    ctx.fillText(ln, cx, startY + idx * lh, boxW - padX * 1.1);
+  });
 
   ctx.restore();
 }
