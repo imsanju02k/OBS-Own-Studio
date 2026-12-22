@@ -31,6 +31,7 @@ import {
   Radio,
   Settings,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Trash2,
   Type,
@@ -89,7 +90,15 @@ import { AddSourceModal, type AddSourceChoice } from './components/AddSourceModa
 import { StreamOutputModal } from './components/StreamOutputModal';
 import { VirtualCameraModal } from './components/VirtualCameraModal';
 import { VoiceStudioModal } from './components/VoiceStudioModal';
+import { BackdropStickerModal } from './components/BackdropStickerModal';
+import { CameraControlModal } from './components/CameraControlModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import type { StickerPreset, StudioBackdropPreset } from './lib/studioAssets';
+import {
+  AUTO_DIRECTOR_SEQUENCE,
+  DEFAULT_CAMERA_SETTINGS,
+} from './lib/cameraPresets';
+import type { CameraLightingSettings } from './types/studio';
 
 type DragMode = 'move' | 'resize';
 
@@ -129,6 +138,8 @@ function SourceIcon({ type }: { type: StudioSource['type'] }) {
       return <Globe className="w-3.5 h-3.5 text-[#6EE7B7] shrink-0" />;
     case 'text':
       return <Type className="w-3.5 h-3.5 text-[#E5E7EB] shrink-0" />;
+    case 'sticker':
+      return <Sparkles className="w-3.5 h-3.5 text-[#FCD34D] shrink-0" />;
     default:
       return <Palette className="w-3.5 h-3.5 text-[#94A3B8] shrink-0" />;
   }
@@ -203,6 +214,16 @@ export default function App() {
   >('destinations');
   const [showVirtualCam, setShowVirtualCam] = useState(false);
   const [showVoiceStudio, setShowVoiceStudio] = useState(false);
+  const [showCameraControl, setShowCameraControl] = useState(false);
+  const [showBackdropModal, setShowBackdropModal] = useState(false);
+  const [backdropModalTab, setBackdropModalTab] = useState<'backdrops' | 'stickers'>('backdrops');
+  const [channelName, setChannelName] = useState<string>(() => {
+    try {
+      return localStorage.getItem('airstage_channel_name_v1') || 'SanjaayTechie';
+    } catch {
+      return 'SanjaayTechie';
+    }
+  });
   const [cleanOutputMode, setCleanOutputMode] = useState(false);
   const [pipActive, setPipActive] = useState(false);
   const [mobileDockTab, setMobileDockTab] = useState<
@@ -2029,6 +2050,240 @@ export default function App() {
     });
   };
 
+  // Active main webcam source for single-camera studio lighting, AI background & multi-angle PTZ
+  const activeWebcamSource = useMemo(() => {
+    if (selectedSource?.type === 'webcam') return selectedSource;
+    return editableScene?.sources.find((s) => s.type === 'webcam') || null;
+  }, [selectedSource, editableScene]);
+
+  const handleUpdateCameraSettings = useCallback(
+    (sourceId: string, patch: Partial<CameraLightingSettings>) => {
+      setScenes((prev) =>
+        prev.map((scene) => ({
+          ...scene,
+          sources: scene.sources.map((src) => {
+            if (src.id !== sourceId) return src;
+            return {
+              ...src,
+              cameraSettings: {
+                ...DEFAULT_CAMERA_SETTINGS,
+                ...(src.cameraSettings || {}),
+                ...patch,
+              },
+            };
+          }),
+        }))
+      );
+    },
+    []
+  );
+
+  // Automatic single-camera multi-angle Director switching
+  const activeWebcamId = activeWebcamSource?.id || null;
+  const activeWebcamAutoDirector = Boolean(
+    activeWebcamSource?.cameraSettings?.enabled &&
+      activeWebcamSource?.cameraSettings?.autoDirector
+  );
+  const activeWebcamAutoSec =
+    activeWebcamSource?.cameraSettings?.autoDirectorSec || 10;
+
+  useEffect(() => {
+    if (!activeWebcamId || !activeWebcamAutoDirector) return;
+    let step = 0;
+    const id = window.setInterval(() => {
+      step = (step + 1) % AUTO_DIRECTOR_SEQUENCE.length;
+      const nextAngle = AUTO_DIRECTOR_SEQUENCE[step];
+      handleUpdateCameraSettings(activeWebcamId, { angle: nextAngle });
+    }, activeWebcamAutoSec * 1000);
+    return () => window.clearInterval(id);
+  }, [
+    activeWebcamId,
+    activeWebcamAutoDirector,
+    activeWebcamAutoSec,
+    handleUpdateCameraSettings,
+  ]);
+
+  // Studio Backgrounds (16 presets incl. SanjaayTechie Neon) & Animated Stickers
+  const activeBackdropSource = useMemo(() => {
+    const srcs = editableScene?.sources || [];
+    return (
+      srcs.find((s) => Boolean(s.backdropId)) ||
+      srcs.find((s) => (s.type === 'image' || s.type === 'color') && s.width >= 0.95 && s.height >= 0.95)
+    );
+  }, [editableScene]);
+
+  const handleChangeChannelName = (nextName: string) => {
+    setChannelName(nextName);
+    try {
+      localStorage.setItem('airstage_channel_name_v1', nextName);
+    } catch {
+      // ignore
+    }
+    setScenes((prev) =>
+      prev.map((scene) => ({
+        ...scene,
+        sources: scene.sources.map((src) =>
+          src.backdropId === 'sanjaaytechie-neon' || src.stickerId === 'sanjaaytechie-neon'
+            ? { ...src, text: nextName || 'SanjaayTechie' }
+            : src
+        ),
+      }))
+    );
+  };
+
+  const applyBackdropToScene = (
+    scene: StudioScene,
+    preset: StudioBackdropPreset,
+    customText: string
+  ): StudioScene => {
+    const existingIdx = scene.sources.findIndex(
+      (s) =>
+        Boolean(s.backdropId) ||
+        ((s.type === 'image' || s.type === 'color') && s.width >= 0.95 && s.height >= 0.95)
+    );
+    const updatedBg: StudioSource = {
+      id: existingIdx >= 0 ? scene.sources[existingIdx].id : `src-bg-${Date.now()}`,
+      name: preset.name,
+      type: 'color',
+      x: 0,
+      y: 0,
+      width: 1,
+      height: 1,
+      visible: true,
+      locked: true,
+      opacity: 1,
+      borderRadius: 0,
+      mirror: false,
+      shadow: false,
+      fit: 'cover',
+      color: preset.primary,
+      gradientEnd: preset.secondary,
+      backdropId: preset.id,
+      text: preset.id === 'sanjaaytechie-neon' ? customText || 'SanjaayTechie' : undefined,
+    };
+    const nextSources = scene.sources.slice();
+    if (existingIdx >= 0) {
+      nextSources.splice(existingIdx, 1);
+    }
+    // Always keep the studio background behind screen, webcam, text & stickers
+    nextSources.unshift(updatedBg);
+    return { ...scene, sources: nextSources };
+  };
+
+  const handleSelectBackdrop = (preset: StudioBackdropPreset, applyAll = false) => {
+    setScenes((prev) =>
+      prev.map((scene) => {
+        if (!applyAll && scene.id !== editableSceneId) return scene;
+        return applyBackdropToScene(scene, preset, channelName);
+      })
+    );
+    showNotice(
+      applyAll
+        ? `Applied "${preset.name}" behind all scenes.`
+        : `Studio background set to "${preset.name}".`,
+      'ok'
+    );
+  };
+
+  const handleToggleBackdropVisible = () => {
+    setScenes((prev) =>
+      prev.map((scene) => {
+        if (scene.id !== editableSceneId) return scene;
+        const idx = scene.sources.findIndex(
+          (s) =>
+            Boolean(s.backdropId) ||
+            ((s.type === 'image' || s.type === 'color') && s.width >= 0.95 && s.height >= 0.95)
+        );
+        if (idx >= 0) {
+          const next = scene.sources.slice();
+          next[idx] = { ...next[idx], visible: !next[idx].visible };
+          return { ...scene, sources: next };
+        }
+        return applyBackdropToScene(
+          scene,
+          {
+            id: 'sanjaaytechie-neon',
+            name: 'SanjaayTechie Neon',
+            category: 'neon',
+            style: 'neon-wall',
+            primary: '#090D16',
+            secondary: '#111A2B',
+            accent: '#22D3EE',
+            neonText: channelName || 'SanjaayTechie',
+          },
+          channelName
+        );
+      })
+    );
+  };
+
+  const handleAddSticker = (preset: StickerPreset) => {
+    const newId = `sticker-${preset.id}-${Date.now()}`;
+    const isVertical = outputSettings.aspectRatio === '9:16';
+    const w = isVertical ? Math.min(0.68, preset.defaultW * 1.9) : preset.defaultW;
+    const h = isVertical ? Math.min(0.14, preset.defaultH * 0.95) : preset.defaultH;
+    const stickerSource: StudioSource = {
+      id: newId,
+      name: preset.name,
+      type: 'sticker',
+      stickerId: preset.id,
+      text: preset.id === 'sanjaaytechie-neon' ? channelName || 'SanjaayTechie' : undefined,
+      x: Math.max(0.04, 0.96 - w),
+      y: Math.max(0.06, 0.84 - h),
+      width: w,
+      height: h,
+      visible: true,
+      locked: false,
+      opacity: 1,
+      borderRadius: 0,
+      mirror: false,
+      shadow: true,
+      fit: 'contain',
+    };
+    setScenes((prev) =>
+      prev.map((scene) =>
+        scene.id === editableSceneId
+          ? { ...scene, sources: [...scene.sources, stickerSource] }
+          : scene
+      )
+    );
+    setSelectedSourceId(newId);
+    setShowBackdropModal(false);
+    showNotice(`Added animated sticker "${preset.name}" — drag & resize on stage.`, 'ok');
+  };
+
+  const handleUploadCustomSticker = (file: File) => {
+    const url = URL.createObjectURL(file);
+    const newId = `sticker-upload-${Date.now()}`;
+    const stickerSource: StudioSource = {
+      id: newId,
+      name: file.name.replace(/\.[^.]+$/, '') || 'Custom Sticker',
+      type: 'image',
+      x: 0.72,
+      y: 0.68,
+      width: 0.22,
+      height: 0.22,
+      visible: true,
+      locked: false,
+      opacity: 1,
+      borderRadius: 8,
+      mirror: false,
+      shadow: true,
+      fit: 'contain',
+      assetUrl: url,
+    };
+    setScenes((prev) =>
+      prev.map((scene) =>
+        scene.id === editableSceneId
+          ? { ...scene, sources: [...scene.sources, stickerSource] }
+          : scene
+      )
+    );
+    setSelectedSourceId(newId);
+    setShowBackdropModal(false);
+    showNotice(`Added custom sticker "${file.name}".`, 'ok');
+  };
+
   // Live HTML iframe overlays with exact matching webcam masks & crop zoom
   const renderBrowserOverlays = (scene: StudioScene | undefined) => {
     if (!scene) return null;
@@ -2254,6 +2509,31 @@ export default function App() {
             >
               <Columns2 className="w-3.5 h-3.5" />
               <span className="hidden lg:inline">Studio Mode</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowCameraControl(true)}
+              title="Studio Camera, Lighting & Multi-Angle Control"
+              aria-label="Studio Camera Control"
+              className="hidden sm:flex items-center gap-1.5 h-8 px-2.5 rounded text-xs font-medium bg-[#171B24] hover:bg-[#212633] text-[#C6CDD9] border border-[#242936] transition-colors whitespace-nowrap"
+            >
+              <Camera className="w-3.5 h-3.5 text-[#60A5FA]" />
+              <span className="hidden lg:inline">Camera</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setBackdropModalTab('backdrops');
+                setShowBackdropModal(true);
+              }}
+              title="Studio Backgrounds & Animated Stickers"
+              aria-label="Studio Backgrounds and Stickers"
+              className="hidden md:flex items-center gap-1.5 h-8 px-2.5 rounded text-xs font-medium bg-[#171B24] hover:bg-[#212633] text-[#C6CDD9] border border-[#242936] transition-colors whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#22D3EE]" />
+              <span className="hidden lg:inline">BG &amp; Stickers</span>
             </button>
 
             <button
@@ -2634,16 +2914,30 @@ export default function App() {
               mobileDockTab === 'sources' ? 'flex' : 'hidden'
             } lg:flex flex-col flex-1 min-h-0 min-w-0`}
           >
-            <div className="flex items-center justify-between px-3 py-2 border-b border-[#232732] shrink-0">
+            <div className="flex items-center justify-between gap-1.5 px-3 py-2 border-b border-[#232732] shrink-0">
               <h3 className="text-xs font-semibold text-[#E5E7EB]">Sources</h3>
-              <button
-                type="button"
-                onClick={() => setShowAddSource(true)}
-                className="flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded transition-colors whitespace-nowrap"
-              >
-                <Plus className="w-3 h-3" />
-                Add
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBackdropModalTab('stickers');
+                    setShowBackdropModal(true);
+                  }}
+                  title="Studio Backgrounds & Animated Stickers"
+                  className="flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium bg-[#171B24] hover:bg-[#232A38] text-[#93C5FD] border border-[#2A3040] rounded transition-colors whitespace-nowrap"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  BG
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddSource(true)}
+                  className="flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded transition-colors whitespace-nowrap"
+                >
+                  <Plus className="w-3 h-3" />
+                  Add
+                </button>
+              </div>
             </div>
             <div className="flex-1 overflow-y-auto studio-scroll p-1.5 space-y-0.5">
               {(editableScene?.sources || [])
@@ -2788,6 +3082,7 @@ export default function App() {
                 onBindOverlayTab={(srcId) => void bindOverlayTab(srcId)}
                 onBindOverlayWebcam={(srcId) => void bindOverlayWebcam(srcId)}
                 onUnbindOverlayStream={unbindOverlayStream}
+                onOpenCameraControl={() => setShowCameraControl(true)}
               />
             </div>
           </div>
@@ -2965,6 +3260,44 @@ export default function App() {
             monitoring: !audioChannels.mic.monitoring,
           })
         }
+      />
+
+      <BackdropStickerModal
+        open={showBackdropModal}
+        initialTab={backdropModalTab}
+        onClose={() => setShowBackdropModal(false)}
+        activeBackdropId={activeBackdropSource?.backdropId}
+        backdropVisible={Boolean(activeBackdropSource?.visible)}
+        channelName={channelName}
+        onChangeChannelName={handleChangeChannelName}
+        onToggleBackdropVisible={handleToggleBackdropVisible}
+        onSelectBackdrop={handleSelectBackdrop}
+        onAddSticker={handleAddSticker}
+        onUploadCustomSticker={handleUploadCustomSticker}
+      />
+
+      <CameraControlModal
+        open={showCameraControl}
+        onClose={() => setShowCameraControl(false)}
+        webcamSource={activeWebcamSource}
+        videoElement={
+          activeWebcamSource
+            ? mediaRegistryRef.current.videos.get(activeWebcamSource.id) || null
+            : null
+        }
+        videoTrack={
+          activeWebcamSource
+            ? activeStreamsRef.current.get(activeWebcamSource.id)?.getVideoTracks()[0] ||
+              null
+            : null
+        }
+        videoDevices={videoDevices}
+        channelName={channelName}
+        onSwitchCameraDevice={(srcId, devId) =>
+          void captureWebcamIntoSource(srcId, devId)
+        }
+        onUpdateCameraSettings={handleUpdateCameraSettings}
+        onAddWebcamSource={() => void captureWebcamIntoSource()}
       />
 
       {/* Smart Recording Mode Prompt for scenes containing unbound Browser URL Overlays */}

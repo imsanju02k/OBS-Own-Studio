@@ -6,6 +6,57 @@ import type {
   TransitionConfig,
   TransitionEasing,
 } from '../types/studio';
+import { drawAnimatedSticker, drawStudioBackdrop } from './studioAssets';
+import {
+  buildCameraFilterCss,
+  CAMERA_ANGLE_PRESETS,
+} from './cameraPresets';
+import { webcamSegmenter } from './webcamSegmenter';
+
+const angleLerpMap = new Map<
+  string,
+  { zoom: number; panX: number; panY: number; lastMs: number }
+>();
+
+function getSmoothedCameraFraming(
+  src: StudioSource,
+  nowMs: number
+): { zoom: number; panX: number; panY: number } {
+  const baseZoom = src.maskZoom ?? 1;
+  const basePanX = src.maskPanX ?? 0;
+  const basePanY = src.maskPanY ?? 0;
+
+  if (!src.cameraSettings || !src.cameraSettings.enabled) {
+    return { zoom: baseZoom, panX: basePanX, panY: basePanY };
+  }
+
+  const preset =
+    CAMERA_ANGLE_PRESETS.find((a) => a.id === src.cameraSettings?.angle) ||
+    CAMERA_ANGLE_PRESETS[0];
+  const targetZoom = Math.min(3, baseZoom * preset.zoom);
+  const targetPanX = basePanX + preset.panX;
+  const targetPanY = basePanY + preset.panY;
+
+  const prev = angleLerpMap.get(src.id);
+  if (!prev) {
+    angleLerpMap.set(src.id, {
+      zoom: targetZoom,
+      panX: targetPanX,
+      panY: targetPanY,
+      lastMs: nowMs,
+    });
+    return { zoom: targetZoom, panX: targetPanX, panY: targetPanY };
+  }
+
+  const dt = Math.min(0.1, Math.max(0.001, (nowMs - prev.lastMs) / 1000));
+  const k = 1 - Math.exp(-dt * 7.5); // smooth motorized PTZ glide (~350ms settle)
+  prev.zoom += (targetZoom - prev.zoom) * k;
+  prev.panX += (targetPanX - prev.panX) * k;
+  prev.panY += (targetPanY - prev.panY) * k;
+  prev.lastMs = nowMs;
+
+  return { zoom: prev.zoom, panX: prev.panX, panY: prev.panY };
+}
 
 export interface MediaRegistry {
   videos: Map<string, HTMLVideoElement>;
@@ -171,7 +222,7 @@ export function getMaskClipStyle(src: StudioSource): CSSProperties {
 
 function drawFittedMedia(
   ctx: CanvasRenderingContext2D,
-  el: HTMLVideoElement | HTMLImageElement,
+  el: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
   srcW: number,
   srcH: number,
   x: number,
@@ -497,13 +548,20 @@ export function drawSource(
     ctx.clip();
   }
 
-  if (src.mirror) {
+  const isWebcamSegmented =
+    src.type === 'webcam' &&
+    Boolean(src.cameraSettings?.enabled) &&
+    src.cameraSettings?.bgMode !== 'none';
+
+  if (src.mirror && !isWebcamSegmented) {
     ctx.translate(x + w, y);
     ctx.scale(-1, 1);
     ctx.translate(-x, -y);
   }
 
-  if (src.type === 'color') {
+  if (src.backdropId) {
+    drawStudioBackdrop(ctx, src.backdropId, x, y, w, h, nowMs, src.text);
+  } else if (src.type === 'color') {
     const startColor = src.color || '#11141B';
     if (src.gradientEnd) {
       const grad = ctx.createLinearGradient(x, y, x + w, y + h);
@@ -538,20 +596,101 @@ export function drawSource(
   } else if (src.type === 'webcam' || src.type === 'screen' || src.type === 'video') {
     const video = registry.videos.get(src.id);
     if (video && video.readyState >= 2 && video.videoWidth > 0) {
-      drawFittedMedia(
-        ctx,
-        video,
-        video.videoWidth,
-        video.videoHeight,
-        x,
-        y,
-        w,
-        h,
-        src.fit,
-        src.maskZoom ?? 1,
-        src.maskPanX ?? 0,
-        src.maskPanY ?? 0
-      );
+      const cam = src.type === 'webcam' ? src.cameraSettings : undefined;
+      const framing =
+        src.type === 'webcam'
+          ? getSmoothedCameraFraming(src, nowMs)
+          : {
+              zoom: src.maskZoom ?? 1,
+              panX: src.maskPanX ?? 0,
+              panY: src.maskPanY ?? 0,
+            };
+
+      const segmented =
+        cam && cam.enabled && cam.bgMode !== 'none'
+          ? webcamSegmenter.renderSegmentedFrame(
+              src.id,
+              video,
+              cam,
+              nowMs,
+              src.text || 'SanjaayTechie',
+              Boolean(src.mirror)
+            )
+          : null;
+
+      ctx.save();
+      if (segmented) {
+        drawFittedMedia(
+          ctx,
+          segmented,
+          segmented.width,
+          segmented.height,
+          x,
+          y,
+          w,
+          h,
+          src.fit,
+          framing.zoom,
+          framing.panX,
+          framing.panY
+        );
+      } else {
+        if (src.mirror && isWebcamSegmented) {
+          ctx.translate(x + w, y);
+          ctx.scale(-1, 1);
+          ctx.translate(-x, -y);
+        }
+        const filterStr = buildCameraFilterCss(cam);
+        if (filterStr !== 'none') {
+          ctx.filter = filterStr;
+        }
+        drawFittedMedia(
+          ctx,
+          video,
+          video.videoWidth,
+          video.videoHeight,
+          x,
+          y,
+          w,
+          h,
+          src.fit,
+          framing.zoom,
+          framing.panX,
+          framing.panY
+        );
+        ctx.filter = 'none';
+      }
+
+      // Soft Studio Key Light face lift & cinematic edge vignette baked into recording
+      if (cam && cam.enabled && cam.keyLight > 0) {
+        const glow = ctx.createRadialGradient(
+          x + w * 0.5,
+          y + h * 0.42,
+          Math.min(w, h) * 0.05,
+          x + w * 0.5,
+          y + h * 0.42,
+          Math.max(w, h) * 0.55
+        );
+        glow.addColorStop(0, `rgba(255,244,226,${(cam.keyLight / 100) * 0.24})`);
+        glow.addColorStop(1, 'transparent');
+        ctx.fillStyle = glow;
+        ctx.fillRect(x, y, w, h);
+      }
+      if (cam && cam.enabled && cam.vignette > 0) {
+        const vig = ctx.createRadialGradient(
+          x + w * 0.5,
+          y + h * 0.48,
+          Math.min(w, h) * 0.28,
+          x + w * 0.5,
+          y + h * 0.48,
+          Math.max(w, h) * 0.72
+        );
+        vig.addColorStop(0, 'transparent');
+        vig.addColorStop(1, `rgba(0,0,0,${(cam.vignette / 100) * 0.65})`);
+        ctx.fillStyle = vig;
+        ctx.fillRect(x, y, w, h);
+      }
+      ctx.restore();
     } else {
       ctx.fillStyle = '#141720';
       ctx.fillRect(x, y, w, h);
@@ -595,6 +734,8 @@ export function drawSource(
         w
       );
     }
+  } else if (src.type === 'sticker' && src.stickerId) {
+    drawAnimatedSticker(ctx, src.stickerId, x, y, w, h, nowMs, src.text);
   } else if (src.type === 'overlay') {
     drawOverlayWidget(ctx, src, x, y, w, h, canvasH, nowMs, registry);
   }

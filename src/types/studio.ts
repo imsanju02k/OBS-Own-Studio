@@ -12,6 +12,7 @@ export type SourceType =
   | 'image'
   | 'overlay'
   | 'text'
+  | 'sticker'
   | 'color';
 
 export type OverlayWidgetType =
@@ -101,6 +102,48 @@ export interface StudioSource {
   /** Audio Input source mixer settings */
   audioGain?: number; // 0 to 1.5
   audioPan?: number; // -1 to 1
+  /** Studio Backdrop & Animated Sticker identifiers */
+  backdropId?: string;
+  stickerId?: string;
+  /** Single-camera studio lighting, AI background replacement & virtual PTZ angles */
+  cameraSettings?: CameraLightingSettings;
+}
+
+export type CameraBgMode = 'none' | 'blur' | 'studio';
+
+export type CameraLightingPresetId =
+  | 'natural'
+  | 'studio-key'
+  | 'warm-creator'
+  | 'cool-tech'
+  | 'cinema-dark'
+  | 'bright-vlog'
+  | 'documentary'
+  | 'custom';
+
+export type CameraAngleId =
+  | 'wide'
+  | 'medium'
+  | 'close'
+  | 'left'
+  | 'right'
+  | 'cinema';
+
+export interface CameraLightingSettings {
+  enabled: boolean;
+  lightingPreset: CameraLightingPresetId;
+  brightness: number; // 60..170 (%)
+  contrast: number; // 70..160 (%)
+  saturation: number; // 0..180 (%)
+  warmth: number; // -50..50 (cool to warm)
+  keyLight: number; // 0..100 (soft studio face glow)
+  vignette: number; // 0..100 (cinematic edge darkening)
+  bgMode: CameraBgMode;
+  bgBlurPx: number; // 4..28
+  bgBackdropId: string; // one of STUDIO_BACKDROPS ids
+  angle: CameraAngleId;
+  autoDirector: boolean;
+  autoDirectorSec: 6 | 10 | 15;
 }
 
 export interface StudioScene {

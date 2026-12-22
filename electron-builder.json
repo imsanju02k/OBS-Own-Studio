@@ -22,12 +22,14 @@
   "msi": {
     "oneClick": false,
     "perMachine": false,
-    "shortcutName": "AirStage Studio"
+    "shortcutName": "AirStage Studio",
+    "artifactName": "AirStage-Studio-${version}-windows-${arch}.${ext}"
   },
   "nsis": {
     "oneClick": false,
     "allowToChangeInstallationDirectory": true,
-    "createDesktopShortcut": true
+    "createDesktopShortcut": true,
+    "artifactName": "AirStage-Studio-${version}-windows-setup-${arch}.${ext}"
   },
   "mac": {
     "icon": "public/pwa-512x512.png",
@@ -36,6 +38,9 @@
     "extendInfo": {
       "NSCameraUsageDescription": "AirStage Studio uses your camera for live streaming and recording.",
       "NSMicrophoneUsageDescription": "AirStage Studio uses your microphone for podcast voice enhancement and recording."
+    },
+    "dmg": {
+      "artifactName": "AirStage-Studio-${version}-macos-${arch}.${ext}"
     },
     "target": [
       { "target": "dmg", "arch": ["universal", "arm64", "x64"] },

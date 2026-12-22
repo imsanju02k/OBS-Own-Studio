@@ -27,6 +27,7 @@ interface SourcePropertiesPanelProps {
   onBindOverlayTab: (sourceId: string) => void;
   onBindOverlayWebcam: (sourceId: string) => void;
   onUnbindOverlayStream: (sourceId: string) => void;
+  onOpenCameraControl?: () => void;
 }
 
 const MASK_OPTIONS: Array<{ value: SourceMaskShape; label: string }> = [
@@ -55,6 +56,7 @@ export function SourcePropertiesPanel({
   onBindOverlayTab,
   onBindOverlayWebcam,
   onUnbindOverlayStream,
+  onOpenCameraControl,
 }: SourcePropertiesPanelProps) {
   if (!source) {
     return (
@@ -522,7 +524,7 @@ export function SourcePropertiesPanel({
 
       {/* Hardware Source Specific Controls */}
       {source.type === 'webcam' && (
-        <div className="space-y-1.5 pt-2 border-t border-[#222631]">
+        <div className="space-y-2 pt-2 border-t border-[#222631]">
           <label className="block text-[11px] text-[#8E96A6]">Camera Device</label>
           <select
             value={source.deviceId || ''}
@@ -536,6 +538,15 @@ export function SourcePropertiesPanel({
               </option>
             ))}
           </select>
+          {onOpenCameraControl && (
+            <button
+              type="button"
+              onClick={onOpenCameraControl}
+              className="w-full py-2 px-3 bg-[#1D2A44] hover:bg-[#243456] border border-[#3B82F6]/50 rounded text-[#BFDBFE] font-medium transition-colors"
+            >
+              Studio Camera &amp; Lighting Control
+            </button>
+          )}
         </div>
       )}
 
