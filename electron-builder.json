@@ -39,12 +39,12 @@
       "NSCameraUsageDescription": "AirStage Studio uses your camera for live streaming and recording.",
       "NSMicrophoneUsageDescription": "AirStage Studio uses your microphone for podcast voice enhancement and recording."
     },
-    "dmg": {
-      "artifactName": "AirStage-Studio-${version}-macos-${arch}.${ext}"
-    },
     "target": [
       { "target": "dmg", "arch": ["universal", "arm64", "x64"] },
       { "target": "zip", "arch": ["arm64", "x64"] }
     ]
+  },
+  "dmg": {
+    "artifactName": "AirStage-Studio-${version}-macos-${arch}.${ext}"
   }
 }

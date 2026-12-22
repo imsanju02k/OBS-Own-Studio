@@ -30,12 +30,13 @@ function getSmoothedCameraFraming(
     return { zoom: baseZoom, panX: basePanX, panY: basePanY };
   }
 
+  const ptzActive = Boolean(src.cameraSettings.ptzEnabled);
   const preset =
     CAMERA_ANGLE_PRESETS.find((a) => a.id === src.cameraSettings?.angle) ||
     CAMERA_ANGLE_PRESETS[0];
-  const targetZoom = Math.min(3, baseZoom * preset.zoom);
-  const targetPanX = basePanX + preset.panX;
-  const targetPanY = basePanY + preset.panY;
+  const targetZoom = ptzActive ? Math.min(3, baseZoom * preset.zoom) : baseZoom;
+  const targetPanX = ptzActive ? basePanX + preset.panX : basePanX;
+  const targetPanY = ptzActive ? basePanY + preset.panY : basePanY;
 
   const prev = angleLerpMap.get(src.id);
   if (!prev) {

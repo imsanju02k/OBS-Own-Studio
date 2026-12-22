@@ -141,6 +141,7 @@ export interface CameraLightingSettings {
   bgMode: CameraBgMode;
   bgBlurPx: number; // 4..28
   bgBackdropId: string; // one of STUDIO_BACKDROPS ids
+  ptzEnabled?: boolean; // Enable/disable single-camera PTZ angle cuts
   angle: CameraAngleId;
   autoDirector: boolean;
   autoDirectorSec: 6 | 10 | 15;

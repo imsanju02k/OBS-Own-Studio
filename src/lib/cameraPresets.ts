@@ -16,6 +16,7 @@ export const DEFAULT_CAMERA_SETTINGS: CameraLightingSettings = {
   bgMode: 'none',
   bgBlurPx: 14,
   bgBackdropId: 'sanjaaytechie-neon',
+  ptzEnabled: false,
   angle: 'medium',
   autoDirector: false,
   autoDirectorSec: 10,

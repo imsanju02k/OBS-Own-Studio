@@ -2082,6 +2082,7 @@ export default function App() {
   const activeWebcamId = activeWebcamSource?.id || null;
   const activeWebcamAutoDirector = Boolean(
     activeWebcamSource?.cameraSettings?.enabled &&
+      activeWebcamSource?.cameraSettings?.ptzEnabled &&
       activeWebcamSource?.cameraSettings?.autoDirector
   );
   const activeWebcamAutoSec =

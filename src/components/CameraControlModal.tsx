@@ -126,11 +126,12 @@ export function CameraControlModal({
             baseW = w;
             baseH = w / srcAspect;
           }
-          const z = cam.enabled ? angle.zoom : 1;
+          const ptzActive = cam.enabled && Boolean(cam.ptzEnabled);
+          const z = ptzActive ? angle.zoom : 1;
           const dw = baseW * z;
           const dh = baseH * z;
-          const dx = (w - dw) / 2 + ((cam.enabled ? angle.panX : 0) / 100) * w;
-          const dy = (h - dh) / 2 + ((cam.enabled ? angle.panY : 0) / 100) * h;
+          const dx = (w - dw) / 2 + ((ptzActive ? angle.panX : 0) / 100) * w;
+          const dy = (h - dh) / 2 + ((ptzActive ? angle.panY : 0) / 100) * h;
 
           ctx.save();
           if (webcamSource.mirror && !seg) {
@@ -347,17 +348,28 @@ export function CameraControlModal({
                   </p>
                 )}
 
-                <label className="flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer select-none pt-1">
+                <label
+                  className={`flex items-center gap-2 text-xs select-none pt-1 ${
+                    cam.ptzEnabled ? 'text-[#CBD5E1] cursor-pointer' : 'text-[#6B7280] cursor-not-allowed'
+                  }`}
+                  title={cam.ptzEnabled ? 'Cycle through PTZ camera angles automatically' : 'Enable PTZ Cuts below to use auto-switch'}
+                >
                   <input
                     type="checkbox"
-                    checked={cam.autoDirector}
-                    onChange={(e) => update({ autoDirector: e.target.checked })}
-                    className="rounded border-[#394050] bg-[#0F1116] text-[#2563EB] focus:ring-0"
+                    checked={Boolean(cam.ptzEnabled && cam.autoDirector)}
+                    disabled={!cam.ptzEnabled}
+                    onChange={(e) =>
+                      update({
+                        autoDirector: e.target.checked,
+                        ...(e.target.checked ? { ptzEnabled: true } : {}),
+                      })
+                    }
+                    className="rounded border-[#394050] bg-[#0F1116] text-[#2563EB] focus:ring-0 disabled:opacity-40"
                   />
                   Auto-Switch Angles ({cam.autoDirectorSec}s)
                 </label>
 
-                {cam.autoDirector && (
+                {cam.ptzEnabled && cam.autoDirector && (
                   <div className="flex items-center gap-1.5">
                     {([6, 10, 15] as const).map((sec) => (
                       <button
@@ -378,29 +390,72 @@ export function CameraControlModal({
               </div>
             </div>
 
-            {/* 1. Multi-Angle Virtual Camera Switcher (Single Main Camera!) */}
-            <div className="space-y-2 pt-3 border-t border-[#1F232E]">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold text-[#E5E7EB]">
-                  Single-Camera Angles (Smooth PTZ)
-                </h3>
-                <span className="text-[11px] text-[#7D8596]">
-                  1 webcam → 6 studio shots
-                </span>
+            {/* 1. Multi-Angle Virtual Camera Switcher (Single Main Camera — Optional PTZ) */}
+            <div className="space-y-2.5 pt-3 border-t border-[#1F232E]">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <h3 className="text-xs font-semibold text-[#E5E7EB]">
+                    Single-Camera Angles (Smooth PTZ)
+                  </h3>
+                  <p className="text-[11px] text-[#7D8596] mt-0.5">
+                    {cam.ptzEnabled
+                      ? 'Enabled — 1 webcam → 6 studio angle cuts'
+                      : 'Disabled — showing your full original 1.0× camera frame'}
+                  </p>
+                </div>
+                <div
+                  role="group"
+                  aria-label="PTZ Camera Cuts"
+                  className="inline-flex items-center p-0.5 rounded bg-[#0E1015] border border-[#262B38] shrink-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => update({ ptzEnabled: false, autoDirector: false })}
+                    className={`h-7 px-3 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                      !cam.ptzEnabled
+                        ? 'bg-[#262B38] text-white'
+                        : 'text-[#8E96A6] hover:text-white'
+                    }`}
+                  >
+                    Disable
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => update({ ptzEnabled: true })}
+                    className={`h-7 px-3 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                      cam.ptzEnabled
+                        ? 'bg-[#2563EB] text-white'
+                        : 'text-[#8E96A6] hover:text-white'
+                    }`}
+                  >
+                    Enable
+                  </button>
+                </div>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+              <div
+                className={`grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 transition-opacity ${
+                  cam.ptzEnabled ? 'opacity-100' : 'opacity-45'
+                }`}
+              >
                 {CAMERA_ANGLE_PRESETS.map((angle) => {
-                  const active = cam.angle === angle.id;
+                  const active = Boolean(cam.ptzEnabled) && cam.angle === angle.id;
                   return (
                     <button
                       key={angle.id}
                       type="button"
-                      title={angle.description}
-                      onClick={() => update({ angle: angle.id as CameraAngleId })}
-                      className={`p-2 rounded border text-left transition-colors ${
+                      disabled={!cam.ptzEnabled}
+                      title={
+                        cam.ptzEnabled
+                          ? angle.description
+                          : 'Enable PTZ cuts above to switch camera angles'
+                      }
+                      onClick={() =>
+                        update({ ptzEnabled: true, angle: angle.id as CameraAngleId })
+                      }
+                      className={`p-2 rounded border text-left transition-colors disabled:cursor-not-allowed ${
                         active
                           ? 'bg-[#1D2A44] border-[#3B82F6] text-white'
-                          : 'bg-[#171B24] border-[#232732] text-[#CBD5E1] hover:bg-[#1E2430]'
+                          : 'bg-[#171B24] border-[#232732] text-[#CBD5E1] hover:bg-[#1E2430] disabled:hover:bg-[#171B24]'
                       }`}
                     >
                       <div className="text-xs font-semibold truncate">{angle.name}</div>
