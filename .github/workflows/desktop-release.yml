@@ -1,16 +1,16 @@
-name: Build & Publish Desktop Release (v1.2.2)
+name: Build & Publish Windows Release (v2.0.0)
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to create & publish (e.g. v1.2.2)"
+        description: "Release tag to create & publish (e.g. v2.0.0)"
         required: true
-        default: "v1.2.2"
+        default: "v2.0.0"
       release_name:
         description: "Release title"
         required: false
-        default: "AirStage Studio v1.2.2 — Native MP4 Output & Crisp Screen Capture"
+        default: "AirStage Studio v2.0.0 — Windows Release"
   push:
     tags:
       - "v*"
@@ -64,23 +64,17 @@ jobs:
           body: |
             ## AirStage Studio ${{ steps.meta.outputs.tag }}
 
-            Cross-platform broadcast, screen recording, podcast voice studio, webcam masks, 16 studio/quote/SanjaayTechie neon backdrops, and 16 animated broadcast stickers.
+            Windows desktop studio with native **MP4 (.mp4)** recording, crisp tablet/screen capture (`detail` mode + high-quality resampling), documentary & podcast voice studio, multi-mic mixer, webcam masks, optional PTZ camera cuts, AI background cutout, 20 studio/quote/Kannada backdrops, 16 animated broadcast stickers, and live English & ಕನ್ನಡ captions.
 
-            ### Download for Your OS
-            - **Windows (64-bit):** Download `AirStage-Studio-*-windows-x64.msi` or `AirStage-Studio-*-windows-setup-x64.exe`
-            - **macOS Apple Silicon (M1–M4):** Download `AirStage-Studio-*-macos-arm64.dmg`
-            - **macOS Intel:** Download `AirStage-Studio-*-macos-x64.dmg`
-            - **macOS Universal:** Download `AirStage-Studio-*-macos-universal.dmg`
-            - **Android Phone / Tablet & iPad / iPhone:** Open the live web app URL and tap **Install** to add to your home screen (~1.8 MB).
+            ### Download for Windows
+            - **Windows Installer (MSI, 64-bit):** Download `AirStage-Studio-*-windows-x64.msi`
+            - **Windows Setup (EXE, 64-bit):** Download `AirStage-Studio-*-windows-setup-x64.exe`
+            - **Android / Tablet / Browser:** Open the live web app URL and tap **Install** to add to your home screen.
 
-  build-desktop:
-    name: Build Installers (${{ matrix.os }})
+  build-windows:
+    name: Build Windows Installers (MSI & EXE)
     needs: ensure-release
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
+    runs-on: windows-latest
 
     steps:
       - name: Checkout repository
@@ -107,34 +101,23 @@ jobs:
         run: npm install --no-save --no-audit --no-fund --legacy-peer-deps electron electron-builder
 
       - name: Package Windows MSI & Setup EXE
-        if: runner.os == 'Windows'
         run: npx electron-builder --config electron-builder.json --win msi nsis --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
-      - name: Package macOS DMG & ZIP
-        if: runner.os == 'macOS'
-        run: npx electron-builder --config electron-builder.json --mac dmg zip --publish never
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
-
-      - name: Upload installer artifact
+      - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: airstage-studio-${{ runner.os }}
+          name: airstage-studio-windows
           path: |
             release/*.msi
             release/*.exe
-            release/*.dmg
-            release/*.zip
           if-no-files-found: error
 
-      - name: Attach installers to GitHub Release
+      - name: Attach Windows installers to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.ensure-release.outputs.tag }}
           files: |
             release/*.msi
             release/*.exe
-            release/*.dmg
-            release/*.zip
