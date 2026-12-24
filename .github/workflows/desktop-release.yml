@@ -1,16 +1,16 @@
-name: Build & Publish Desktop Release (v1.2.1)
+name: Build & Publish Desktop Release (v1.2.2)
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to create & publish (e.g. v1.2.1)"
+        description: "Release tag to create & publish (e.g. v1.2.2)"
         required: true
-        default: "v1.2.1"
+        default: "v1.2.2"
       release_name:
         description: "Release title"
         required: false
-        default: "AirStage Studio v1.2.1 — Windows & Mac Camera/Mic Permissions Fix"
+        default: "AirStage Studio v1.2.2 — Native MP4 Output & Crisp Screen Capture"
   push:
     tags:
       - "v*"

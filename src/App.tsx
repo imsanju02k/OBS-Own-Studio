@@ -81,7 +81,7 @@ import { StudioAudioEngine } from './lib/audioEngine';
 import {
   formatBytes,
   formatTimecode,
-  pickRecordingMimeType,
+  getRecordingMimeCandidates,
   startRelayMultistream,
   startWhipStream,
   type RelaySession,
@@ -905,19 +905,43 @@ export default function App() {
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          frameRate: { ideal: outputSettings.fps, max: 60 },
-          width: { ideal: dims.width },
-          height: { ideal: dims.height },
-        },
-        audio: true,
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: {
+            frameRate: { ideal: outputSettings.fps, max: 60 },
+            width: { max: 3840 },
+            height: { max: 2160 },
+            resizeMode: 'none',
+          } as MediaTrackConstraints,
+          audio: true,
+        });
+      } catch (constraintErr) {
+        if (constraintErr instanceof TypeError || constraintErr instanceof OverconstrainedError) {
+          stream = await navigator.mediaDevices.getDisplayMedia({
+            video: {
+              frameRate: { ideal: outputSettings.fps, max: 60 },
+            },
+            audio: true,
+          });
+        } else {
+          throw constraintErr;
+        }
+      }
 
       const id = sourceId || `src-screen-${Date.now()}`;
       const old = activeStreamsRef.current.get(id);
       if (old) old.getTracks().forEach((t) => t.stop());
       activeStreamsRef.current.set(id, stream);
+
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack && 'contentHint' in videoTrack) {
+        try {
+          videoTrack.contentHint = 'detail';
+        } catch {
+          // ignore
+        }
+      }
 
       const video = document.createElement('video');
       video.srcObject = stream;
@@ -932,7 +956,6 @@ export default function App() {
       // Route system audio track to Web Audio mixer
       audioEngineRef.current?.attachSystemStream(id, stream);
 
-      const videoTrack = stream.getVideoTracks()[0];
       videoTrack?.addEventListener('ended', () => {
         activeStreamsRef.current.delete(id);
         audioEngineRef.current?.detachSystemStream(id);
@@ -958,12 +981,23 @@ export default function App() {
           fit: 'contain',
         });
       }
-      showNotice(
-        stream.getAudioTracks().length > 0
-          ? 'Screen capture & system audio active.'
-          : 'Screen capture active (no system audio track shared).',
-        'ok'
-      );
+      const capSettings = videoTrack?.getSettings?.() || {};
+      const cw = capSettings.width || 0;
+      const ch = capSettings.height || 0;
+      if (cw > 0 && ch > 0 && (cw < 1280 || ch < 720)) {
+        showNotice(
+          `Captured at ${cw}×${ch} (low-res). Maximize your tablet/app window for sharp 1080p clarity.`,
+          'warn'
+        );
+      } else {
+        const resTag = cw && ch ? ` (${cw}×${ch})` : '';
+        showNotice(
+          stream.getAudioTracks().length > 0
+            ? `Screen capture${resTag} & system audio active.`
+            : `Screen capture${resTag} active (detail mode).`,
+          'ok'
+        );
+      }
     } catch {
       showNotice('Screen capture cancelled or permission denied.', 'warn');
     }
@@ -1480,7 +1514,17 @@ export default function App() {
     const canvas = programCanvasRef.current;
     if (!canvas) return null;
     const videoStream = canvas.captureStream(outputSettings.fps);
-    const combined = new MediaStream(videoStream.getVideoTracks());
+    const vTracks = videoStream.getVideoTracks();
+    const progScene = scenesRef.current.find((s) => s.id === programSceneIdRef.current);
+    const hasScreenSource = Boolean(progScene?.sources.some((s) => s.type === 'screen' && s.visible));
+    if (hasScreenSource && vTracks[0] && 'contentHint' in vTracks[0]) {
+      try {
+        vTracks[0].contentHint = 'detail';
+      } catch {
+        // ignore
+      }
+    }
+    const combined = new MediaStream(vTracks);
 
     const audioTrack = audioEngineRef.current?.getOutputAudioTrack();
     if (audioTrack) {
@@ -1594,22 +1638,44 @@ export default function App() {
 
   // Recording controls
   const beginMediaRecorder = (stream: MediaStream, labelSuffix = '') => {
-    const mimeType = pickRecordingMimeType(outputSettings.preferredCodec);
-    const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+    const candidates = getRecordingMimeCandidates(outputSettings.preferredCodec);
     recordedChunksRef.current = [];
     setRecordBytes(0);
     setRecordSeconds(0);
     recordPausedAccumRef.current = 0;
 
-    let recorder: MediaRecorder;
-    try {
-      recorder = new MediaRecorder(stream, {
-        mimeType,
-        videoBitsPerSecond: outputSettings.videoBitrateMbps * 1_000_000,
-        audioBitsPerSecond: outputSettings.audioBitrateKbps * 1000,
-      });
-    } catch {
+    let recorder: MediaRecorder | null = null;
+    let selectedMime = candidates[0] || 'video/mp4';
+
+    for (const candidate of candidates) {
+      try {
+        recorder = new MediaRecorder(stream, {
+          mimeType: candidate,
+          videoBitsPerSecond: outputSettings.videoBitrateMbps * 1_000_000,
+          audioBitsPerSecond: outputSettings.audioBitrateKbps * 1000,
+        });
+        selectedMime = candidate;
+        break;
+      } catch {
+        // Try next supported container/codec candidate
+      }
+    }
+
+    if (!recorder) {
       recorder = new MediaRecorder(stream);
+      selectedMime = recorder.mimeType || 'video/webm';
+    }
+
+    const activeMime = recorder.mimeType || selectedMime;
+    const activeExt = activeMime.toLowerCase().includes('mp4') ? 'mp4' : 'webm';
+    if (
+      activeExt === 'webm' &&
+      (outputSettings.preferredCodec === 'mp4' || outputSettings.preferredCodec === 'auto')
+    ) {
+      showNotice(
+        'This browser does not support native MP4 recording — falling back to WebM. Update Chrome/Edge or use the AirStage Desktop app for .mp4.',
+        'warn'
+      );
     }
 
     recorder.ondataavailable = (ev) => {
@@ -1640,14 +1706,16 @@ export default function App() {
         1,
         (Date.now() - recordStartRef.current - recordPausedAccumRef.current) / 1000
       );
-      const blob = new Blob(recordedChunksRef.current, { type: mimeType });
+      const finalMime = recorder?.mimeType || activeMime;
+      const finalExt = finalMime.toLowerCase().includes('mp4') ? 'mp4' : activeExt;
+      const blob = new Blob(recordedChunksRef.current, { type: finalMime });
       const url = URL.createObjectURL(blob);
-      const filename = `airstage-${outputSettings.resolution}-${outputSettings.aspectRatio.replace(':', 'x')}-${Date.now()}.${ext}`;
+      const filename = `airstage-${outputSettings.resolution}-${outputSettings.aspectRatio.replace(':', 'x')}-${Date.now()}.${finalExt}`;
       const entry: RecordingEntry = {
         id: `rec-${Date.now()}`,
         filename,
         url,
-        mimeType,
+        mimeType: finalMime,
         sizeBytes: blob.size,
         durationSec,
         resolutionLabel: dims.label,

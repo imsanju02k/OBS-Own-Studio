@@ -61,6 +61,12 @@ export function loadStudioState(): Partial<PersistedStudioState> | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PersistedStudioState>;
     if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.outputSettings?.preferredCodec === 'auto') {
+      parsed.outputSettings = {
+        ...parsed.outputSettings,
+        preferredCodec: 'mp4',
+      };
+    }
     return parsed;
   } catch {
     return null;

@@ -389,9 +389,9 @@ export const DEFAULT_OUTPUT_SETTINGS: OutputSettings = {
   aspectRatio: '16:9',
   resolution: '1080p',
   fps: 30,
-  videoBitrateMbps: 8,
+  videoBitrateMbps: 12,
   audioBitrateKbps: 192,
-  preferredCodec: 'auto',
+  preferredCodec: 'mp4',
   relayUrl: 'ws://localhost:8080',
 };
 

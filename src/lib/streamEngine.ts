@@ -1,25 +1,52 @@
 import type { OutputSettings, StreamDestination } from '../types/studio';
 
-export function pickRecordingMimeType(preferred: OutputSettings['preferredCodec']): string {
+const MP4_MIME_CANDIDATES = [
+  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+  'video/mp4;codecs=avc1.4d002a,mp4a.40.2',
+  'video/mp4;codecs=avc1.640028,mp4a.40.2',
+  'video/mp4;codecs=avc1,mp4a.40.2',
+  'video/mp4;codecs=avc1.42E01E,opus',
+  'video/mp4;codecs=avc1,opus',
+  'video/mp4;codecs=vp09.00.10.08,opus',
+  'video/mp4;codecs=vp9,opus',
+  'video/mp4',
+];
+
+const WEBM_FALLBACK_CANDIDATES = [
+  'video/webm;codecs=vp9,opus',
+  'video/webm;codecs=h264,opus',
+  'video/webm;codecs=vp8,opus',
+  'video/webm',
+];
+
+export function getRecordingMimeCandidates(
+  preferred: OutputSettings['preferredCodec']
+): string[] {
   const candidatesByPref: Record<OutputSettings['preferredCodec'], string[]> = {
-    auto: [
-      'video/webm;codecs=vp8,opus',
-      'video/webm;codecs=vp9,opus',
-      'video/webm',
-      'video/mp4;codecs=avc1,mp4a.40.2',
+    mp4: [...MP4_MIME_CANDIDATES, ...WEBM_FALLBACK_CANDIDATES],
+    auto: [...MP4_MIME_CANDIDATES, ...WEBM_FALLBACK_CANDIDATES],
+    h264: [
+      ...MP4_MIME_CANDIDATES.filter((m) => m.includes('avc1') || m === 'video/mp4'),
+      'video/webm;codecs=h264,opus',
+      ...WEBM_FALLBACK_CANDIDATES,
     ],
     vp9: ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp9', 'video/webm'],
     vp8: ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp8', 'video/webm'],
-    h264: ['video/webm;codecs=h264,opus', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/webm'],
-    mp4: ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'],
   };
 
-  for (const mime of candidatesByPref[preferred]) {
-    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mime)) {
-      return mime;
+  if (typeof MediaRecorder === 'undefined') return ['video/mp4'];
+  const supported = candidatesByPref[preferred].filter((mime) => {
+    try {
+      return MediaRecorder.isTypeSupported(mime);
+    } catch {
+      return false;
     }
-  }
-  return 'video/webm';
+  });
+  return supported.length > 0 ? supported : ['video/mp4', 'video/webm'];
+}
+
+export function pickRecordingMimeType(preferred: OutputSettings['preferredCodec']): string {
+  return getRecordingMimeCandidates(preferred)[0] || 'video/mp4';
 }
 
 export interface WhipSession {

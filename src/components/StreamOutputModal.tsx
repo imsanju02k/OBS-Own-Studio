@@ -460,11 +460,11 @@ export function StreamOutputModal({
                     }
                     className="w-full h-9 px-2.5 bg-[#171B24] border border-[#282D3B] rounded text-xs text-white"
                   >
-                    <option value="auto">Auto (Best Hardware Support)</option>
+                    <option value="mp4">MP4 (.mp4 — Recommended)</option>
+                    <option value="h264">MP4 / H.264 Hardware</option>
+                    <option value="auto">Auto (MP4 First)</option>
                     <option value="vp9">WebM VP9 + Opus</option>
-                    <option value="h264">H.264 + Opus</option>
                     <option value="vp8">WebM VP8 (Lowest CPU)</option>
-                    <option value="mp4">MP4 (AVC/AAC if supported)</option>
                   </select>
                 </label>
               </div>

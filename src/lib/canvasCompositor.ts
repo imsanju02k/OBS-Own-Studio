@@ -243,6 +243,9 @@ function drawFittedMedia(
 ) {
   if (srcW <= 0 || srcH <= 0) return;
 
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
   const z = Math.max(1, Math.min(3, zoom));
 
   if (fit === 'stretch') {
@@ -783,6 +786,8 @@ export function renderSceneToCanvas(
   globalQuoteStyle?: Partial<QuoteStyleConfig>
 ) {
   ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.fillStyle = '#07080B';
   ctx.fillRect(0, 0, canvasW, canvasH);
 
