@@ -659,6 +659,12 @@ export function VoiceStudioModal({
                 <span>Gate: {voiceFx.noiseGate ? `${voiceFx.noiseGateThresholdDb}dB` : 'Off'}</span>
                 <span>Focus: {voiceFx.voiceFocus ? 'On' : 'Off'}</span>
                 <span>De-Ess: {voiceFx.deEsser ? 'On' : 'Off'}</span>
+                <span>
+                  De-Click:{' '}
+                  <strong className={voiceFx.enabled && (voiceFx.noiseGate || (voiceFx.noiseCancelStrength ?? 0) >= 10) ? 'text-[#4ADE80]' : 'text-[#7D8596]'}>
+                    {voiceFx.enabled && (voiceFx.noiseGate || (voiceFx.noiseCancelStrength ?? 0) >= 10) ? 'On' : 'Off'}
+                  </strong>
+                </span>
               </div>
               <button
                 type="button"

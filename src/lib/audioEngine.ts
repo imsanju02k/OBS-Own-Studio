@@ -18,8 +18,10 @@ interface MicVocalChain {
   presence: BiquadFilterNode;
   airShelf: BiquadFilterNode;
   deEsser: BiquadFilterNode;
+  dynClickCut: BiquadFilterNode;
   dynHissCut: BiquadFilterNode;
   lowPass: BiquadFilterNode;
+  transientLimiter: DynamicsCompressorNode;
   warmthShaper: WaveShaperNode;
   compressor: DynamicsCompressorNode;
   makeupGain: GainNode;
@@ -84,6 +86,8 @@ export class StudioAudioEngine {
   private lastCurrentDb = -100;
   private gateStatus: 'open' | 'closing' | 'closed' = 'closed';
   private gateTimerId: number | null = null;
+  private consecutiveSpeechTicks = 0;
+  private lastClickSuppressMs = 0;
   private isCalibrating = false;
   private calibrationSamples: number[] = [];
   private sampleSource: AudioBufferSourceNode | null = null;
@@ -205,6 +209,12 @@ export class StudioAudioEngine {
           deEsser.frequency.value = 6500;
           deEsser.Q.value = 3.2;
 
+          // Dynamic click suppressor: instantaneously ducks sharp mouse clicks & key taps
+          const dynClickCut = this.ctx.createBiquadFilter();
+          dynClickCut.type = 'highshelf';
+          dynClickCut.frequency.value = 2600;
+          dynClickCut.gain.value = 0;
+
           // Dynamic hiss suppressor: smoothly ducks high-freq fan/static noise during quiet gaps
           const dynHissCut = this.ctx.createBiquadFilter();
           dynHissCut.type = 'highshelf';
@@ -215,6 +225,14 @@ export class StudioAudioEngine {
           lowPass.type = 'lowpass';
           lowPass.Q.value = 0.707;
           lowPass.frequency.value = 13500;
+
+          // Ultra-fast transient shaver tames sudden mouse-click / tap peaks before vocal makeup gain
+          const transientLimiter = this.ctx.createDynamicsCompressor();
+          transientLimiter.threshold.value = -16;
+          transientLimiter.knee.value = 2;
+          transientLimiter.ratio.value = 16;
+          transientLimiter.attack.value = 0.001;
+          transientLimiter.release.value = 0.038;
 
           const warmthShaper = this.ctx.createWaveShaper();
           warmthShaper.oversample = '2x';
@@ -240,9 +258,11 @@ export class StudioAudioEngine {
           roomBoxCut.connect(presence);
           presence.connect(airShelf);
           airShelf.connect(deEsser);
-          deEsser.connect(dynHissCut);
+          deEsser.connect(dynClickCut);
+          dynClickCut.connect(dynHissCut);
           dynHissCut.connect(lowPass);
-          lowPass.connect(warmthShaper);
+          lowPass.connect(transientLimiter);
+          transientLimiter.connect(warmthShaper);
           warmthShaper.connect(compressor);
           compressor.connect(makeupGain);
           makeupGain.connect(pan);
@@ -266,8 +286,10 @@ export class StudioAudioEngine {
             presence,
             airShelf,
             deEsser,
+            dynClickCut,
             dynHissCut,
             lowPass,
+            transientLimiter,
             warmthShaper,
             compressor,
             makeupGain,
@@ -373,8 +395,10 @@ export class StudioAudioEngine {
       c.presence.gain.setTargetAtTime(0, now, 0.03);
       c.airShelf.gain.setTargetAtTime(0, now, 0.03);
       c.deEsser.gain.setTargetAtTime(0, now, 0.03);
+      c.dynClickCut.gain.setTargetAtTime(0, now, 0.03);
       c.dynHissCut.gain.setTargetAtTime(0, now, 0.03);
       c.lowPass.frequency.setTargetAtTime(20000, now, 0.03);
+      c.transientLimiter.ratio.setTargetAtTime(1, now, 0.03);
       c.warmthShaper.curve = makeWarmthCurve(0);
       c.compressor.threshold.setTargetAtTime(-12, now, 0.03);
       c.compressor.ratio.setTargetAtTime(
@@ -385,6 +409,7 @@ export class StudioAudioEngine {
       c.makeupGain.gain.setTargetAtTime(1, now, 0.03);
       c.gateGain.gain.setTargetAtTime(1, now, 0.03);
       this.gateStatus = 'open';
+      this.consecutiveSpeechTicks = 0;
       this.syncOtherBusMuting();
       return;
     }
@@ -415,6 +440,14 @@ export class StudioAudioEngine {
       now,
       0.03
     );
+    // Keep fast transient click limiter active whenever noise cancellation or gate is enabled
+    const deClickActive = fx.noiseGate || cancelNorm >= 0.1;
+    c.transientLimiter.threshold.setTargetAtTime(
+      deClickActive ? -14 - cancelNorm * 6 : 0,
+      now,
+      0.03
+    );
+    c.transientLimiter.ratio.setTargetAtTime(deClickActive ? 16 : 1, now, 0.03);
     c.warmthShaper.curve = makeWarmthCurve(fx.warmthDrive);
 
     const compNorm = Math.max(0, Math.min(1, fx.compression / 100));
@@ -424,9 +457,11 @@ export class StudioAudioEngine {
 
     if (!fx.noiseGate && (fx.noiseCancelStrength ?? 0) <= 2) {
       c.gateGain.gain.setTargetAtTime(1, now, 0.03);
+      c.dynClickCut.gain.setTargetAtTime(0, now, 0.03);
       c.dynHissCut.gain.setTargetAtTime(0, now, 0.03);
       this.gateOpen = 1;
       this.gateStatus = 'open';
+      this.consecutiveSpeechTicks = 0;
     }
     this.syncOtherBusMuting();
   }
@@ -471,18 +506,31 @@ export class StudioAudioEngine {
     c.preAnalyser.getFloatFrequencyData(c.preFreqData);
 
     let sum = 0;
+    let peak = 0;
+    let diffSum = 0;
     for (let i = 0; i < c.preData.length; i++) {
       const s = c.preData[i];
       sum += s * s;
+      const abs = s < 0 ? -s : s;
+      if (abs > peak) peak = abs;
+      if (i > 0) {
+        const d = s - c.preData[i - 1];
+        diffSum += d * d;
+      }
     }
     const rms = Math.sqrt(sum / c.preData.length);
+    const diffRms = Math.sqrt(diffSum / Math.max(1, c.preData.length - 1));
+    const crestFactor = peak / Math.max(rms, 0.00005);
+    const hfSlewRatio = diffRms / Math.max(rms, 0.00005);
     const currentDb = rms > 0.00001 ? 20 * Math.log10(rms) : -100;
     this.lastCurrentDb = currentDb;
 
-    // Measure spectral energy: vocal formants (220-3200 Hz) vs rumble/hiss noise bands
+    // Measure spectral energy: vocal formants (220-2600 Hz), click band (3200-11000 Hz) vs rumble/hiss noise
     const binHz = this.ctx.sampleRate / c.preAnalyser.fftSize;
     let speechSum = 0;
     let speechCount = 0;
+    let clickSum = 0;
+    let clickCount = 0;
     let noiseSum = 0;
     let noiseCount = 0;
 
@@ -490,17 +538,22 @@ export class StudioAudioEngine {
       const hz = i * binHz;
       const val = c.preFreqData[i];
       if (!Number.isFinite(val)) continue;
-      if (hz >= 220 && hz <= 3200) {
+      if (hz >= 220 && hz <= 2600) {
         speechSum += val;
         speechCount++;
-      } else if (hz < 180 || hz > 4500) {
+      } else if (hz >= 3200 && hz <= 11000) {
+        clickSum += val;
+        clickCount++;
+      } else if (hz < 180 || hz > 11000) {
         noiseSum += val;
         noiseCount++;
       }
     }
     const speechDb = speechCount > 0 ? speechSum / speechCount : -100;
+    const clickDb = clickCount > 0 ? clickSum / clickCount : -100;
     const noiseDb = noiseCount > 0 ? noiseSum / noiseCount : -100;
     const formantMarginDb = speechDb - noiseDb;
+    const clickToSpeechDb = clickDb - speechDb;
 
     // Track quiet ambient noise floor adaptively (fast down, very slow up)
     if (currentDb < this.noiseFloorDb) {
@@ -520,36 +573,72 @@ export class StudioAudioEngine {
       ? Math.max(this.voiceFx.noiseGateThresholdDb, adaptiveThresh - 4)
       : adaptiveThresh;
 
+    // Mouse clicks & mechanical keyboard taps exhibit high crest factor, sharp slew rate,
+    // and strong 3.2-11 kHz click energy relative to lower vocal formants (220-2600 Hz).
+    const isClickTransient =
+      (crestFactor >= 3.9 && (hfSlewRatio >= 0.42 || clickToSpeechDb >= -4)) ||
+      (clickToSpeechDb >= 3.5 && currentDb >= this.noiseFloorDb + 6);
+
     const passesLevel = currentDb >= baseThresh;
     const passesVoiceFocus =
-      !this.voiceFx.voiceFocus ||
-      formantMarginDb >= 2.5 + strength * 4.5 ||
-      currentDb >= baseThresh + 11;
+      !isClickTransient &&
+      (!this.voiceFx.voiceFocus ||
+        formantMarginDb >= 2.5 + strength * 4.5 ||
+        (currentDb >= baseThresh + 11 && clickToSpeechDb < -2));
 
     const holdMs = 150 + (1 - strength) * 90;
 
     let target = closedGain;
     if (passesLevel && passesVoiceFocus) {
-      this.lastVoiceOpenMs = nowMs;
-      target = 1;
-      this.gateStatus = 'open';
+      this.consecutiveSpeechTicks = Math.min(10, this.consecutiveSpeechTicks + 1);
+      // Require 2 consecutive voiced ticks (~32ms) when opening from closed so a single mouse click never opens the mic
+      const needsOnsetConfirm = this.gateStatus === 'closed' && strength >= 0.35;
+      if (!needsOnsetConfirm || this.consecutiveSpeechTicks >= 2) {
+        this.lastVoiceOpenMs = nowMs;
+        target = 1;
+        this.gateStatus = 'open';
+      } else {
+        target = closedGain;
+        this.gateStatus = 'closed';
+      }
+    } else if (isClickTransient) {
+      // Immediately duck sharp clicks even during pauses or mid-sentence speech
+      this.consecutiveSpeechTicks = 0;
+      this.lastClickSuppressMs = nowMs;
+      if (this.gateStatus === 'closed') {
+        target = closedGain;
+      } else {
+        // Keep word tail intact while suppressing the click band strongly below
+        target = Math.min(this.gateOpen, nowMs - this.lastVoiceOpenMs < holdMs ? 0.85 : closedGain);
+      }
     } else if (nowMs - this.lastVoiceOpenMs < holdMs) {
+      this.consecutiveSpeechTicks = 0;
       // Natural hold tail prevents clipping word endings
       target = 1;
       this.gateStatus = 'closing';
     } else if (currentDb >= baseThresh - 6 && passesVoiceFocus) {
+      this.consecutiveSpeechTicks = 0;
       // Soft expander slope right beneath threshold
       const ratio = (currentDb - (baseThresh - 6)) / 6;
       target = closedGain + (0.45 - closedGain) * Math.max(0, Math.min(1, ratio));
       this.gateStatus = 'closing';
     } else {
+      this.consecutiveSpeechTicks = 0;
       target = closedGain;
       this.gateStatus = 'closed';
     }
 
-    const tau = target > this.gateOpen ? 0.008 : 0.075 + (1 - strength) * 0.08;
+    const tau = target > this.gateOpen ? 0.008 : isClickTransient ? 0.003 : 0.075 + (1 - strength) * 0.08;
     this.gateOpen = target;
     c.gateGain.gain.setTargetAtTime(target, this.ctx.currentTime, tau);
+
+    // Dynamically suppress high-frequency mouse-click transients (2.6 kHz+) with ultra-fast attack
+    const clickActive = isClickTransient || nowMs - this.lastClickSuppressMs < 55;
+    c.dynClickCut.gain.setTargetAtTime(
+      clickActive ? -22 * Math.max(0.55, strength) : 0,
+      this.ctx.currentTime,
+      clickActive ? 0.002 : 0.045
+    );
 
     // Dynamically suppress high-frequency fan/static hiss when voice isn't strong
     const hissDuckDb =
