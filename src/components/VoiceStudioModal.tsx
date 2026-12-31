@@ -6,9 +6,12 @@ import {
   Headphones,
   Mic,
   MicOff,
+  Pause,
   Play,
+  Repeat,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Square,
   Trash2,
   X,
@@ -19,7 +22,10 @@ import type {
 } from '../types/studio';
 import { VOICE_PRESETS } from '../lib/defaultScenes';
 import type { StudioAudioEngine } from '../lib/audioEngine';
-import { renderVoiceSampleToWav } from '../lib/wavExport';
+import {
+  renderVoiceSampleToMp3,
+  renderVoiceSampleToWav,
+} from '../lib/wavExport';
 
 interface VoiceStudioModalProps {
   open: boolean;
@@ -76,6 +82,12 @@ function buildEqCurvePath(fx: VoiceEnhancementSettings, width: number, height: n
         db += -2.8 * cancelNorm * Math.exp(-Math.pow(boxOct / 0.42, 2));
       }
 
+      // Voice Focus close-speech formant lift @ 1.9 kHz
+      if (fx.voiceFocus) {
+        const focusOct = Math.log2(freq / 1900);
+        db += 1.8 * Math.exp(-Math.pow(focusOct / 0.55, 2));
+      }
+
       // Presence peaking @ 3400 Hz
       const presOct = Math.log2(freq / 3400);
       db += fx.presenceDb * Math.exp(-Math.pow(presOct / 0.7, 2));
@@ -126,21 +138,31 @@ export function VoiceStudioModal({
   const [sampleBuffer, setSampleBuffer] = useState<AudioBuffer | null>(null);
   const [sampleDurationSec, setSampleDurationSec] = useState(0);
   const [isRecordingSample, setIsRecordingSample] = useState(false);
+  const [isRecordingPaused, setIsRecordingPaused] = useState(false);
   const [sampleRecSeconds, setSampleRecSeconds] = useState(0);
   const [isSamplePlaying, setIsSamplePlaying] = useState(false);
-  const [isExportingWav, setIsExportingWav] = useState(false);
+  const [loopSample, setLoopSample] = useState(true);
+  const [mp3Bitrate, setMp3Bitrate] = useState<128 | 192 | 320>(192);
+  const [exportingFormat, setExportingFormat] = useState<'wav' | 'mp3' | null>(null);
+  const [exportProgress, setExportProgress] = useState<number>(0);
   const [sampleStatus, setSampleStatus] = useState<string | null>(null);
 
   const sampleRecorderRef = useRef<MediaRecorder | null>(null);
   const sampleChunksRef = useRef<Blob[]>([]);
   const sampleTimerRef = useRef<number | null>(null);
-  const maxSampleSec = 15;
+  const recAccumulatedMsRef = useRef<number>(0);
+  const recSegmentStartRef = useRef<number>(0);
+  const maxSampleSec = 3600; // Up to 60 min continuous voice recording
 
-  const stopSampleRecording = () => {
+  const stopSampleTimer = () => {
     if (sampleTimerRef.current !== null) {
       window.clearInterval(sampleTimerRef.current);
       sampleTimerRef.current = null;
     }
+  };
+
+  const stopSampleRecording = () => {
+    stopSampleTimer();
     const rec = sampleRecorderRef.current;
     if (rec && rec.state !== 'inactive') {
       try {
@@ -151,6 +173,7 @@ export function VoiceStudioModal({
     }
     sampleRecorderRef.current = null;
     setIsRecordingSample(false);
+    setIsRecordingPaused(false);
   };
 
   // Stop sample recording/playback if modal closes or unmounts
@@ -216,6 +239,27 @@ export function VoiceStudioModal({
     [voiceFx]
   );
 
+  // Precompute normalized peak bars for visual confirmation of recorded voice clip
+  const waveformBars = useMemo(() => {
+    if (!sampleBuffer) return [];
+    const data = sampleBuffer.getChannelData(0);
+    const barCount = 72;
+    const step = Math.max(1, Math.floor(data.length / barCount));
+    const bars: number[] = [];
+    for (let i = 0; i < barCount; i++) {
+      const start = i * step;
+      const end = Math.min(data.length, start + step);
+      let peak = 0;
+      const stride = Math.max(1, Math.floor((end - start) / 128));
+      for (let j = start; j < end; j += stride) {
+        const v = Math.abs(data[j]);
+        if (v > peak) peak = v;
+      }
+      bars.push(Math.max(0.06, Math.min(1, peak)));
+    }
+    return bars;
+  }, [sampleBuffer]);
+
   if (!open) return null;
 
   const updateSetting = (patch: Partial<VoiceEnhancementSettings>) => {
@@ -248,6 +292,20 @@ export function VoiceStudioModal({
     );
   };
 
+  const startSampleTimer = () => {
+    stopSampleTimer();
+    recSegmentStartRef.current = Date.now();
+    sampleTimerRef.current = window.setInterval(() => {
+      const elapsedSec =
+        (recAccumulatedMsRef.current + (Date.now() - recSegmentStartRef.current)) / 1000;
+      const clamped = Math.min(maxSampleSec, elapsedSec);
+      setSampleRecSeconds(clamped);
+      if (clamped >= maxSampleSec) {
+        stopSampleRecording();
+      }
+    }, 100);
+  };
+
   const handleToggleRecordSample = () => {
     if (isRecordingSample) {
       stopSampleRecording();
@@ -258,7 +316,7 @@ export function VoiceStudioModal({
 
     const stream = audioEngine.getRawMicStream();
     if (!stream) {
-      setSampleStatus('Click Enable Microphone first, then record your sample.');
+      setSampleStatus('Click Enable Microphone first, then start recording your voice.');
       return;
     }
 
@@ -274,13 +332,17 @@ export function VoiceStudioModal({
 
     try {
       const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
+        ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 192000 })
         : new MediaRecorder(stream);
       sampleChunksRef.current = [];
       sampleRecorderRef.current = recorder;
+      recAccumulatedMsRef.current = 0;
       setSampleRecSeconds(0);
+      setIsRecordingPaused(false);
       setIsRecordingSample(true);
-      setSampleStatus('Recording raw mic sample… speak clearly (auto-stops at 15s).');
+      setSampleStatus(
+        'Recording voice with full noise cancellation profile — speak naturally, pause or stop anytime.'
+      );
 
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
@@ -289,43 +351,57 @@ export function VoiceStudioModal({
       };
 
       recorder.onstop = () => {
-        if (sampleTimerRef.current !== null) {
-          window.clearInterval(sampleTimerRef.current);
-          sampleTimerRef.current = null;
-        }
+        stopSampleTimer();
         setIsRecordingSample(false);
+        setIsRecordingPaused(false);
         const chunks = sampleChunksRef.current;
         if (chunks.length === 0) {
           setSampleStatus('No audio captured. Try speaking again.');
           return;
         }
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        setSampleStatus('Preparing your recording for preview & export…');
         void audioEngine
           .decodeAudioBlob(blob)
           .then((decoded) => {
             setSampleBuffer(decoded);
             setSampleDurationSec(decoded.duration);
             setSampleStatus(
-              `Sample ready (${decoded.duration.toFixed(1)}s) — click Play Test and switch voice profiles below.`
+              `Recording ready (${formatTimer(decoded.duration)}) — preview any of the ${VOICE_PRESETS.length} voice modes below, then download .MP3 or .WAV.`
             );
           })
           .catch(() => {
-            setSampleStatus('Could not decode audio sample. Please record again.');
+            setSampleStatus('Could not decode recorded audio. Please record again.');
           });
       };
 
-      recorder.start(200);
-      const startedAt = Date.now();
-      sampleTimerRef.current = window.setInterval(() => {
-        const elapsed = Math.min(maxSampleSec, (Date.now() - startedAt) / 1000);
-        setSampleRecSeconds(elapsed);
-        if (elapsed >= maxSampleSec) {
-          stopSampleRecording();
-        }
-      }, 100);
+      recorder.start(250);
+      startSampleTimer();
     } catch {
       setIsRecordingSample(false);
-      setSampleStatus('Could not start sample recorder in this browser.');
+      setIsRecordingPaused(false);
+      setSampleStatus('Could not start voice recorder in this browser.');
+    }
+  };
+
+  const handleTogglePauseRecording = () => {
+    const rec = sampleRecorderRef.current;
+    if (!rec || rec.state === 'inactive') return;
+    try {
+      if (rec.state === 'recording') {
+        rec.pause();
+        recAccumulatedMsRef.current += Date.now() - recSegmentStartRef.current;
+        stopSampleTimer();
+        setIsRecordingPaused(true);
+        setSampleStatus('Recording paused — click Resume to continue or Stop to finish.');
+      } else if (rec.state === 'paused') {
+        rec.resume();
+        setIsRecordingPaused(false);
+        startSampleTimer();
+        setSampleStatus('Recording resumed…');
+      }
+    } catch {
+      // Browser does not support MediaRecorder pause/resume cleanly
     }
   };
 
@@ -335,16 +411,18 @@ export function VoiceStudioModal({
       audioEngine.stopSamplePlayback();
       setIsSamplePlaying(false);
       setSampleStatus(
-        `Paused (${sampleDurationSec.toFixed(1)}s) — press Play Test or export .WAV.`
+        `Stopped (${formatTimer(sampleDurationSec)}) — press Play Voice or download .MP3 / .WAV.`
       );
       return;
     }
-    audioEngine.playSampleThroughMicChain(sampleBuffer, true, () => {
+    audioEngine.playSampleThroughMicChain(sampleBuffer, loopSample, () => {
       setIsSamplePlaying(false);
     });
     setIsSamplePlaying(true);
     setSampleStatus(
-      'Looping through live recording chain — click any profile below to compare.'
+      loopSample
+        ? `Looping through live DSP & noise cancellation — click any of the ${VOICE_PRESETS.length} modes to compare.`
+        : `Playing through live DSP & noise cancellation — click any of the ${VOICE_PRESETS.length} modes to compare.`
     );
   };
 
@@ -355,34 +433,77 @@ export function VoiceStudioModal({
     setSampleBuffer(null);
     setSampleDurationSec(0);
     setSampleRecSeconds(0);
+    setExportProgress(0);
     setSampleStatus(null);
   };
 
-  const handleExportSampleWav = async () => {
-    if (!sampleBuffer || isExportingWav) return;
-    setIsExportingWav(true);
-    const label = voiceFx.enabled ? voiceFx.preset : 'raw';
-    setSampleStatus(`Rendering ${label} recording test to .WAV…`);
+  const handleEnableMaxNoiseCancel = () => {
+    onChangeVoiceFx({
+      enabled: true,
+      noiseGate: true,
+      voiceFocus: true,
+      deEsser: true,
+      noiseCancelStrength: Math.max(voiceFx.noiseCancelStrength ?? 0, 94),
+      highPassHz: Math.max(voiceFx.highPassHz, 95),
+      lowPassHz: Math.min(voiceFx.lowPassHz ?? 14000, 13000),
+      noiseGateThresholdDb: Math.max(voiceFx.noiseGateThresholdDb, -40),
+      preset: voiceFx.preset,
+    });
+    setSampleStatus('Maximum noise cancellation applied (rumble cut, hum notch, hiss cut, voice focus & gate).');
+  };
+
+  const triggerDownload = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  };
+
+  const handleExportAudio = async (format: 'mp3' | 'wav') => {
+    if (!sampleBuffer || exportingFormat !== null) return;
+    setExportingFormat(format);
+    setExportProgress(0);
+    const modeSlug = voiceFx.enabled ? voiceFx.preset : 'raw';
+    const filename = `airstage-voice-${modeSlug}.${format}`;
+    setSampleStatus(
+      format === 'mp3'
+        ? `Applying noise cancellation & encoding ${modeSlug} to .MP3 (${mp3Bitrate} kbps)…`
+        : `Applying noise cancellation & rendering ${modeSlug} to lossless .WAV…`
+    );
     try {
-      const wavBlob = await renderVoiceSampleToWav(sampleBuffer, voiceFx);
-      const url = URL.createObjectURL(wavBlob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `airstage-voice-${label}.wav`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.setTimeout(() => URL.revokeObjectURL(url), 3000);
-      setSampleStatus(`Saved airstage-voice-${label}.wav (matches real recording output).`);
+      const blob =
+        format === 'mp3'
+          ? await renderVoiceSampleToMp3(sampleBuffer, voiceFx, mp3Bitrate, (pct) =>
+              setExportProgress(pct)
+            )
+          : await renderVoiceSampleToWav(sampleBuffer, voiceFx);
+      triggerDownload(blob, filename);
+      const sizeMb = (blob.size / (1024 * 1024)).toFixed(2);
+      setSampleStatus(
+        `Downloaded ${filename} (${sizeMb} MB) with full voice mode & noise cancellation.`
+      );
     } catch {
-      setSampleStatus('Failed to export .WAV test file.');
+      setSampleStatus(`Failed to export .${format.toUpperCase()} file. Please try again.`);
     } finally {
-      setIsExportingWav(false);
+      setExportingFormat(null);
+      setExportProgress(0);
     }
   };
 
-  const formatTimer = (sec: number) =>
-    `00:${Math.floor(sec).toString().padStart(2, '0')}`;
+  const formatTimer = (sec: number) => {
+    const total = Math.max(0, Math.floor(sec));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h > 0) {
+      return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    }
+    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  };
 
   return (
     <div
@@ -390,7 +511,7 @@ export function VoiceStudioModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-[#12151C] border border-[#262B38] rounded-lg overflow-hidden shadow-2xl"
+        className="w-full max-w-3xl max-h-[92vh] flex flex-col bg-[#12151C] border border-[#262B38] rounded-lg overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -502,26 +623,72 @@ export function VoiceStudioModal({
             </p>
           </div>
 
-          {/* Voice Sample Recorder & Real-Time Profile Tester */}
-          <div className="p-3.5 bg-[#0E1015] border border-[#232732] rounded-md space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* Full-Length Voice Recorder & MP3/WAV Exporter */}
+          <div className="p-3.5 bg-[#0E1015] border border-[#232732] rounded-md space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="text-xs font-semibold text-[#E5E7EB]">
-                  Voice Sample &amp; Profile Tester
+                  Voice Recorder &amp; MP3 / WAV Studio Export
                 </h3>
                 <p className="text-[11px] text-[#7D8596]">
-                  Record one clip, loop it through the live recording chain, compare every profile, or export a real .WAV test.
+                  Record full podcasts, explainers or intros, audition all {VOICE_PRESETS.length} voice modes live, and download clean .MP3 or lossless .WAV.
                 </p>
               </div>
-              <span className="text-[11px] font-mono tabular-nums text-[#9CA3AF] shrink-0">
-                {isRecordingSample
-                  ? `${formatTimer(sampleRecSeconds)} / 00:${maxSampleSec}`
-                  : sampleBuffer
-                    ? `${sampleDurationSec.toFixed(1)}s ready`
-                    : `Max ${maxSampleSec}s`}
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-[11px] font-mono tabular-nums text-[#9CA3AF]">
+                  {isRecordingSample
+                    ? `${formatTimer(sampleRecSeconds)}${isRecordingPaused ? ' (Paused)' : ' REC'}`
+                    : sampleBuffer
+                      ? `${formatTimer(sampleDurationSec)} ready`
+                      : 'Up to 60 min'}
+                </span>
+              </div>
             </div>
 
+            {/* Active noise cancellation summary strip */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[#141821] border border-[#222836] text-[10px]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#A7B0C0] font-mono tabular-nums">
+                <span>
+                  NC:{' '}
+                  <strong className={voiceFx.enabled ? 'text-[#4ADE80]' : 'text-[#7D8596]'}>
+                    {voiceFx.enabled ? `${voiceFx.noiseCancelStrength ?? 0}%` : 'OFF'}
+                  </strong>
+                </span>
+                <span>HPF: {voiceFx.highPassHz}Hz</span>
+                <span>LPF: {((voiceFx.lowPassHz ?? 14500) / 1000).toFixed(1)}kHz</span>
+                <span>Gate: {voiceFx.noiseGate ? `${voiceFx.noiseGateThresholdDb}dB` : 'Off'}</span>
+                <span>Focus: {voiceFx.voiceFocus ? 'On' : 'Off'}</span>
+                <span>De-Ess: {voiceFx.deEsser ? 'On' : 'Off'}</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleEnableMaxNoiseCancel}
+                className="flex items-center gap-1 h-5 px-2 text-[10px] font-medium rounded bg-[#16A34A]/15 hover:bg-[#16A34A]/25 text-[#86EFAC] border border-[#16A34A]/35 transition-colors whitespace-nowrap"
+              >
+                <Sparkles className="w-2.5 h-2.5" />
+                Max Clean
+              </button>
+            </div>
+
+            {/* Waveform preview once recorded */}
+            {waveformBars.length > 0 && (
+              <div
+                className="flex items-center gap-[2px] h-10 px-2 rounded bg-[#0A0C10] border border-[#1E2330]"
+                aria-label="Recorded voice waveform preview"
+              >
+                {waveformBars.map((amp, i) => (
+                  <div
+                    key={i}
+                    style={{ height: `${Math.round(amp * 100)}%` }}
+                    className={`flex-1 rounded-[1px] transition-colors ${
+                      isSamplePlaying ? 'bg-[#3B82F6]' : 'bg-[#4B5563]'
+                    }`}
+                  />
+                ))}
+              </div>
+            )}
+
+            {/* Transport & Download controls */}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -537,8 +704,27 @@ export function VoiceStudioModal({
                 ) : (
                   <Circle className="w-3 h-3 fill-[#DC2626] text-[#DC2626]" />
                 )}
-                {isRecordingSample ? 'Stop Recording' : 'Record Sample'}
+                {isRecordingSample ? 'Stop Recording' : 'Record Voice'}
               </button>
+
+              {isRecordingSample && (
+                <button
+                  type="button"
+                  onClick={handleTogglePauseRecording}
+                  className={`flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium rounded border transition-colors whitespace-nowrap ${
+                    isRecordingPaused
+                      ? 'bg-[#D97706]/20 text-[#FCD34D] border-[#D97706]/50'
+                      : 'bg-[#171B24] text-[#E5E7EB] border-[#2A3040] hover:bg-[#1F2532]'
+                  }`}
+                >
+                  {isRecordingPaused ? (
+                    <Play className="w-3 h-3 fill-current" />
+                  ) : (
+                    <Pause className="w-3 h-3 fill-current" />
+                  )}
+                  {isRecordingPaused ? 'Resume' : 'Pause'}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -555,30 +741,72 @@ export function VoiceStudioModal({
                 ) : (
                   <Play className="w-3 h-3 fill-current" />
                 )}
-                {isSamplePlaying ? 'Stop Test' : 'Play Test'}
+                {isSamplePlaying ? 'Stop' : 'Play Voice'}
               </button>
 
               <button
                 type="button"
-                disabled={!sampleBuffer || isRecordingSample || isExportingWav}
-                onClick={() => void handleExportSampleWav()}
-                className="flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium rounded border border-[#2C374F] bg-[#1B2230] hover:bg-[#242E42] text-[#93C5FD] transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+                onClick={() => setLoopSample((v) => !v)}
+                title={loopSample ? 'Loop playback enabled' : 'Loop playback disabled'}
+                aria-label="Toggle loop playback"
+                className={`flex items-center gap-1 h-7 px-2 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
+                  loopSample
+                    ? 'bg-[#2563EB]/15 text-[#93C5FD] border-[#2563EB]/45'
+                    : 'bg-[#171B24] text-[#8E96A6] border-[#2A3040] hover:text-white'
+                }`}
               >
-                <Download className="w-3.5 h-3.5" />
-                {isExportingWav ? 'Rendering…' : 'Export .WAV'}
+                <Repeat className="w-3 h-3" />
+                Loop
               </button>
 
-              {sampleBuffer && (
+              <div className="flex items-center gap-1.5 ml-auto flex-wrap">
+                <select
+                  value={mp3Bitrate}
+                  onChange={(e) =>
+                    setMp3Bitrate(Number(e.target.value) as 128 | 192 | 320)
+                  }
+                  aria-label="MP3 bitrate quality"
+                  className="h-7 px-2 text-[11px] font-mono tabular-nums bg-[#171B24] border border-[#2A3040] text-[#CBD5E1] rounded focus:outline-none focus:border-[#3B82F6]"
+                >
+                  <option value={128}>128k MP3</option>
+                  <option value={192}>192k MP3</option>
+                  <option value={320}>320k MP3</option>
+                </select>
+
                 <button
                   type="button"
-                  onClick={handleClearSample}
-                  title="Delete recorded sample"
-                  aria-label="Delete recorded sample"
-                  className="flex items-center justify-center h-7 w-7 text-[#8E96A6] hover:text-[#FCA5A5] hover:bg-[#1F2532] rounded border border-transparent hover:border-[#2A3040] transition-colors"
+                  disabled={!sampleBuffer || isRecordingSample || exportingFormat !== null}
+                  onClick={() => void handleExportAudio('mp3')}
+                  className="flex items-center gap-1.5 h-7 px-2.5 text-xs font-semibold rounded bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5" />
+                  {exportingFormat === 'mp3'
+                    ? `MP3 ${exportProgress > 0 ? `${exportProgress}%` : '…'}`
+                    : 'Download .MP3'}
                 </button>
-              )}
+
+                <button
+                  type="button"
+                  disabled={!sampleBuffer || isRecordingSample || exportingFormat !== null}
+                  onClick={() => void handleExportAudio('wav')}
+                  className="flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium rounded border border-[#2C374F] bg-[#1B2230] hover:bg-[#242E42] text-[#93C5FD] transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {exportingFormat === 'wav' ? 'Rendering…' : 'Download .WAV'}
+                </button>
+
+                {sampleBuffer && (
+                  <button
+                    type="button"
+                    onClick={handleClearSample}
+                    title="Delete recorded voice"
+                    aria-label="Delete recorded voice"
+                    className="flex items-center justify-center h-7 w-7 text-[#8E96A6] hover:text-[#FCA5A5] hover:bg-[#1F2532] rounded border border-transparent hover:border-[#2A3040] transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
 
             {sampleStatus && (
@@ -692,13 +920,13 @@ export function VoiceStudioModal({
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold text-[#E5E7EB]">
-                Voice Profile Presets
+                Voice Profile Modes ({VOICE_PRESETS.length})
               </h3>
               {voiceFx.preset === 'custom' && (
                 <span className="text-[11px] text-[#93C5FD]">Custom tuning</span>
               )}
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
               {VOICE_PRESETS.map((preset) => {
                 const active = voiceFx.enabled && voiceFx.preset === preset.id;
                 return (

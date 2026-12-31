@@ -219,9 +219,15 @@ export interface AudioChannelSettings {
 
 export type VoicePresetId =
   | 'documentary'
-  | 'storytelling'
+  | 'tech-explainer'
   | 'podcast-pro'
+  | 'livestream-pro'
+  | 'heartfelt-story'
+  | 'keynote-stage'
+  | 'history-epic'
+  | 'storytelling'
   | 'isolated-voice'
+  | 'kannada-clarity'
   | 'deep-radio'
   | 'crisp-studio'
   | 'warm-broadcast'

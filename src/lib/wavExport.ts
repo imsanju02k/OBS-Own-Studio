@@ -1,3 +1,4 @@
+import { Mp3Encoder } from '@breezystack/lamejs';
 import type { VoiceEnhancementSettings } from '../types/studio';
 
 function makeWarmthCurve(drivePct: number): Float32Array<ArrayBuffer> {
@@ -61,13 +62,13 @@ function audioBufferToWavBlob(buffer: AudioBuffer): Blob {
 }
 
 /**
- * Renders a recorded raw voice sample offline through the exact same
- * Documentary/Podcast vocal chain used in live recordings and streams.
+ * Renders a recorded raw voice buffer offline through the exact same
+ * studio vocal & noise-cancellation chain used in live recordings and streams.
  */
-export async function renderVoiceSampleToWav(
+export async function renderVoiceSampleThroughChain(
   input: AudioBuffer,
   fx: VoiceEnhancementSettings
-): Promise<Blob> {
+): Promise<AudioBuffer> {
   const sampleRate = input.sampleRate;
   const offline = new OfflineAudioContext(1, input.length, sampleRate);
 
@@ -108,7 +109,9 @@ export async function renderVoiceSampleToWav(
         holdLeft--;
         target = 1;
       } else if (rms >= threshLin * 0.5) {
-        target = closedGain + (0.45 - closedGain) * ((rms - threshLin * 0.5) / (threshLin * 0.5));
+        target =
+          closedGain +
+          (0.45 - closedGain) * ((rms - threshLin * 0.5) / (threshLin * 0.5));
       }
 
       const alpha = target > smoothGain ? 0.45 : 0.14;
@@ -124,8 +127,7 @@ export async function renderVoiceSampleToWav(
   if (!fx.enabled) {
     src.connect(offline.destination);
     src.start(0);
-    const rendered = await offline.startRendering();
-    return audioBufferToWavBlob(rendered);
+    return offline.startRendering();
   }
 
   const cancelNorm = Math.max(0, Math.min(1, (fx.noiseCancelStrength ?? 0) / 100));
@@ -169,6 +171,13 @@ export async function renderVoiceSampleToWav(
   roomBoxCut.frequency.value = 540;
   roomBoxCut.Q.value = 2.1;
   roomBoxCut.gain.value = cancelNorm >= 0.4 ? -2.8 * cancelNorm : 0;
+
+  // Voice Focus subtly emphasizes close speech formants (1.9 kHz) over distant room ambience
+  const voiceFocusFilter = offline.createBiquadFilter();
+  voiceFocusFilter.type = 'peaking';
+  voiceFocusFilter.frequency.value = 1900;
+  voiceFocusFilter.Q.value = 1.25;
+  voiceFocusFilter.gain.value = fx.voiceFocus ? 1.8 : 0;
 
   const presence = offline.createBiquadFilter();
   presence.type = 'peaking';
@@ -221,7 +230,8 @@ export async function renderVoiceSampleToWav(
   humNotch60.connect(lowWarmth);
   lowWarmth.connect(mudCut);
   mudCut.connect(roomBoxCut);
-  roomBoxCut.connect(presence);
+  roomBoxCut.connect(voiceFocusFilter);
+  voiceFocusFilter.connect(presence);
   presence.connect(airShelf);
   airShelf.connect(deEsser);
   deEsser.connect(lowPass);
@@ -232,6 +242,72 @@ export async function renderVoiceSampleToWav(
   limiter.connect(offline.destination);
 
   src.start(0);
-  const rendered = await offline.startRendering();
+  return offline.startRendering();
+}
+
+/**
+ * Renders a recorded raw voice sample offline through the active vocal FX &
+ * noise-cancellation chain and exports a lossless 16-bit PCM .WAV Blob.
+ */
+export async function renderVoiceSampleToWav(
+  input: AudioBuffer,
+  fx: VoiceEnhancementSettings
+): Promise<Blob> {
+  const rendered = await renderVoiceSampleThroughChain(input, fx);
   return audioBufferToWavBlob(rendered);
+}
+
+/**
+ * Renders a recorded raw voice sample offline through the active vocal FX &
+ * noise-cancellation chain and encodes a studio-ready .MP3 Blob (audio/mpeg).
+ */
+export async function renderVoiceSampleToMp3(
+  input: AudioBuffer,
+  fx: VoiceEnhancementSettings,
+  kbps: 128 | 192 | 320 = 192,
+  onProgress?: (pct: number) => void
+): Promise<Blob> {
+  const rendered = await renderVoiceSampleThroughChain(input, fx);
+  const samplesF32 = rendered.getChannelData(0);
+  const sampleRate = rendered.sampleRate;
+  const totalSamples = samplesF32.length;
+
+  // Convert float [-1, 1] to Int16 PCM once
+  const pcm = new Int16Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) {
+    const s = Math.max(-1, Math.min(1, samplesF32[i]));
+    pcm[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+  }
+
+  const encoder = new Mp3Encoder(1, sampleRate, kbps);
+  const mp3Parts: Uint8Array<ArrayBuffer>[] = [];
+  const blockSize = 1152;
+  const yieldEveryBlocks = 120;
+  let blockCount = 0;
+
+  for (let i = 0; i < totalSamples; i += blockSize) {
+    const chunk = pcm.subarray(i, Math.min(i + blockSize, totalSamples));
+    const encoded = encoder.encodeBuffer(chunk);
+    if (encoded.length > 0) {
+      // Copy into an ArrayBuffer-backed Uint8Array for strict BlobPart compatibility
+      const copy = new Uint8Array(new ArrayBuffer(encoded.length));
+      copy.set(encoded);
+      mp3Parts.push(copy);
+    }
+    blockCount++;
+    if (blockCount % yieldEveryBlocks === 0) {
+      onProgress?.(Math.min(99, Math.round((i / Math.max(1, totalSamples)) * 100)));
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    }
+  }
+
+  const flushed = encoder.flush();
+  if (flushed.length > 0) {
+    const copy = new Uint8Array(new ArrayBuffer(flushed.length));
+    copy.set(flushed);
+    mp3Parts.push(copy);
+  }
+
+  onProgress?.(100);
+  return new Blob(mp3Parts, { type: 'audio/mpeg' });
 }
