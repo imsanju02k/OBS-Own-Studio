@@ -10,6 +10,7 @@ import {
   Play,
   Repeat,
   RotateCcw,
+  ScrollText,
   ShieldCheck,
   Sparkles,
   Square,
@@ -38,6 +39,9 @@ interface VoiceStudioModalProps {
   onToggleMicCapture: () => void;
   monitoring: boolean;
   onToggleMonitoring: () => void;
+  teleprompterOpen?: boolean;
+  onToggleTeleprompter?: () => void;
+  onRecordingStateChange?: (active: boolean, paused: boolean) => void;
 }
 
 /**
@@ -129,6 +133,9 @@ export function VoiceStudioModal({
   onToggleMicCapture,
   monitoring,
   onToggleMonitoring,
+  teleprompterOpen,
+  onToggleTeleprompter,
+  onRecordingStateChange,
 }: VoiceStudioModalProps) {
   const meterBarRef = useRef<HTMLDivElement | null>(null);
   const peakDbRef = useRef<HTMLSpanElement | null>(null);
@@ -153,6 +160,10 @@ export function VoiceStudioModal({
   const recAccumulatedMsRef = useRef<number>(0);
   const recSegmentStartRef = useRef<number>(0);
   const maxSampleSec = 3600; // Up to 60 min continuous voice recording
+
+  useEffect(() => {
+    onRecordingStateChange?.(open && isRecordingSample, isRecordingPaused);
+  }, [open, isRecordingSample, isRecordingPaused, onRecordingStateChange]);
 
   const stopSampleTimer = () => {
     if (sampleTimerRef.current !== null) {
@@ -533,6 +544,21 @@ export function VoiceStudioModal({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onToggleTeleprompter && (
+              <button
+                type="button"
+                onClick={onToggleTeleprompter}
+                title="Open floating Teleprompter script while recording"
+                className={`flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium rounded border transition-colors whitespace-nowrap ${
+                  teleprompterOpen
+                    ? 'bg-[#2563EB]/25 text-[#93C5FD] border-[#3B82F6]/50'
+                    : 'bg-[#171B24] text-[#CBD5E1] border-[#2A3040] hover:bg-[#1E2330] hover:text-white'
+                }`}
+              >
+                <ScrollText className="w-3.5 h-3.5 text-[#38BDF8]" />
+                Script
+              </button>
+            )}
             <label className="flex items-center gap-2 cursor-pointer select-none px-2.5 py-1 rounded border border-[#2A3040] bg-[#171B24] hover:bg-[#1E2330] transition-colors">
               <input
                 type="checkbox"

@@ -29,6 +29,7 @@ import {
   Play,
   Plus,
   Radio,
+  ScrollText,
   Settings,
   SlidersHorizontal,
   Sparkles,
@@ -97,6 +98,7 @@ import { VoiceStudioModal } from './components/VoiceStudioModal';
 import { BackdropStickerModal } from './components/BackdropStickerModal';
 import { CameraControlModal } from './components/CameraControlModal';
 import { CaptionsModal } from './components/CaptionsModal';
+import { TeleprompterOverlay } from './components/TeleprompterOverlay';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import type { StickerPreset, StudioBackdropPreset } from './lib/studioAssets';
 import {
@@ -230,6 +232,9 @@ export default function App() {
   const [showVoiceStudio, setShowVoiceStudio] = useState(false);
   const [showCameraControl, setShowCameraControl] = useState(false);
   const [showCaptionsModal, setShowCaptionsModal] = useState(false);
+  const [showTeleprompter, setShowTeleprompter] = useState(false);
+  const [voiceRecActive, setVoiceRecActive] = useState(false);
+  const [voiceRecPaused, setVoiceRecPaused] = useState(false);
   const [showBackdropModal, setShowBackdropModal] = useState(false);
   const [backdropModalTab, setBackdropModalTab] = useState<'backdrops' | 'stickers'>('backdrops');
   const [channelName, setChannelName] = useState<string>(() => {
@@ -2904,6 +2909,21 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => setShowTeleprompter((v) => !v)}
+              title="Floating Teleprompter Script (not recorded in video)"
+              aria-label="Teleprompter Script"
+              className={`hidden sm:flex items-center gap-1.5 h-8 px-2.5 rounded text-xs font-medium border transition-colors whitespace-nowrap ${
+                showTeleprompter
+                  ? 'bg-[#2563EB]/20 text-[#93C5FD] border-[#3B82F6]/40'
+                  : 'bg-[#171B24] hover:bg-[#212633] text-[#C6CDD9] border border-[#242936]'
+              }`}
+            >
+              <ScrollText className="w-3.5 h-3.5 text-[#38BDF8]" />
+              <span className="hidden xl:inline">Script</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 setBackdropModalTab('backdrops');
                 setShowBackdropModal(true);
@@ -3640,6 +3660,12 @@ export default function App() {
             monitoring: !audioChannels.mic.monitoring,
           })
         }
+        teleprompterOpen={showTeleprompter}
+        onToggleTeleprompter={() => setShowTeleprompter((v) => !v)}
+        onRecordingStateChange={(active, paused) => {
+          setVoiceRecActive(active);
+          setVoiceRecPaused(paused);
+        }}
       />
 
       <BackdropStickerModal
@@ -3702,6 +3728,13 @@ export default function App() {
         }
         onClearSegments={() => setCaptionSegments([])}
         onApplyRulesToSegments={handleApplyRulesToSegments}
+      />
+
+      <TeleprompterOverlay
+        open={showTeleprompter}
+        onClose={() => setShowTeleprompter(false)}
+        recordingActive={isRecording || voiceRecActive}
+        recordingPaused={isRecording ? isPaused : voiceRecPaused}
       />
 
       {/* Smart Recording Mode Prompt for scenes containing unbound Browser URL Overlays */}

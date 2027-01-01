@@ -1,16 +1,16 @@
-name: Build & Publish Windows Release (v2.1.1)
+name: Build & Publish Windows Release (v2.2.0)
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to create & publish (e.g. v2.1.1)"
+        description: "Release tag to create & publish (e.g. v2.2.0)"
         required: true
-        default: "v2.1.1"
+        default: "v2.2.0"
       release_name:
         description: "Release title"
         required: false
-        default: "AirStage Studio v2.1.1 — Windows Release"
+        default: "AirStage Studio v2.2.0 — Windows Release"
   push:
     branches:
       - "main"
@@ -70,9 +70,9 @@ jobs:
           body: |
             ## AirStage Studio ${{ steps.meta.outputs.tag }}
 
-            Windows desktop studio updated with **Automatic Mouse-Click & Keyboard-Tap Removal (De-Click)** across **both** live microphone/video recording and offline Voice Recorder **.MP3 / .WAV** exports — removing sharp impulsive clicks between words and inside sentences without cutting your voice.
+            Windows desktop studio updated with a **Floating Teleprompter (Script Overlay)** that stays **hidden from recorded MP4 video & streams** — supporting **English & ಕನ್ನಡ** scripts, smooth 60fps auto-scroll, speed/font-size/opacity controls, eye-line camera guide, mirror flip, draggable window, saved script persistence, and **Auto-scroll on Record** synced with both video and voice recording.
 
-            Also includes the **Full-Length Voice Recorder** (up to 60 min with Pause/Resume & waveform preview), **Max Clean** noise cancellation (rumble cut, 50/60 Hz hum notch, room-box cut, hiss cut, noise gate, de-esser & Voice Focus), **14 professional voice modes** (incl. Tech Explainer, Live Crowd Pro, Heartfelt Soul, Keynote / TED, Curiosity & Mystery & Kannada & Bilingual), native **MP4 (.mp4)** video recording, crisp tablet/screen capture, multi-mic mixer, webcam masks, optional PTZ camera cuts, AI background cutout, 20 studio/quote/Kannada backdrops, 16 animated broadcast stickers, and live English & ಕನ್ನಡ captions.
+            Also includes **Automatic Mouse-Click & Keyboard-Tap Removal (De-Click)** across both live recording and offline **.MP3 / .WAV** exports, the **Full-Length Voice Recorder** (up to 60 min with Pause/Resume & waveform preview), **Max Clean** noise cancellation, **14 professional voice modes**, native **MP4 (.mp4)** video recording, crisp tablet/screen capture, multi-mic mixer, webcam masks, optional PTZ camera cuts, AI background cutout, 20 studio/quote/Kannada backdrops, 16 animated broadcast stickers, and live English & ಕನ್ನಡ captions.
 
             ### Download for Windows
             - **Windows Installer (MSI, 64-bit):** Download `AirStage-Studio-*-windows-x64.msi`
